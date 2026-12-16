@@ -13,3 +13,6 @@ where = ["src"]
 
 [project.scripts]
 kernelagent = "agent.__main__:main"
+
+[tool.setuptools.package-data]
+agent = ["repair_agent.txt"]

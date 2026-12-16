@@ -26,6 +26,8 @@ def summarize(root: Path, threshold: float) -> dict:
         review_cost = None if None in costs else sum(costs)
         cost = None if None in (usage["cost"], review_cost) else usage["cost"] + review_cost
         rows.append(dict(case_id=case["case_id"], generated=case["generated"],
+                         review_cache_hit=review.get("cache_hit", False),
+                         review_source=review.get("cache_source", ""),
                          reviewed=review.get("success"), average=review.get("average"),
                          high_quality=bool(review.get("success") and review["average"] >= threshold),
                          termination=case["termination"], tool_calls=case["tool_calls"],
@@ -39,6 +41,7 @@ def summarize(root: Path, threshold: float) -> dict:
     costs = [r["cost"] for r in rows]
     report = dict(total=n, generated=generated, no_patch=n-generated,
                   generation_rate=generated/n if n else None, reviewed=len(valid),
+                  review_cache_hits=sum(r["review_cache_hit"] for r in rows),
                   review_failed=sum(r["reviewed"] is False for r in rows),
                   pending_review=sum(r["generated"] and r["reviewed"] is None for r in rows),
                   dimension_means={k: mean(v["scores"][k] for v in valid) if valid else None

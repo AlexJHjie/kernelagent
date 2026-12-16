@@ -7,9 +7,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent import run
+from agent import refinement, run
+from agent.config import mechanisms
 from agent.cases import load_record, repair_input, user_message
 from .evaluation import evaluate
+from . import review_cache
 from agent.model import Model, error_preview
 
 
@@ -37,7 +39,26 @@ def read_case(config: dict, name: str) -> dict:
     case = repair_input(config, name, record)
     links = ([c["link"] for c in record["fix-commits"]] if "crashes" in record
              else record.get("upstream_links", []))
+    source = config.get("inputs_from")
+    if source:
+        # Reuse only the original task inputs. Draft loading is separate and never reads reviews.
+        folder = Path(config["output"])/identifier(source)/"cases"/name
+        baseline = json.loads((folder/"input.json").read_text())
+        if (any(baseline[k] != case[k] for k in ("case_id", "crash_report", "repro_syz"))
+                or json.loads((folder/"upstream.json").read_text()) != links):
+            raise ValueError(f"baseline task mismatch: {name}")
+        case["target_commit"] = baseline["target_commit"]
     return dict(case, upstream_links=links)
+
+
+def read_draft(config, case):
+    folder = Path(config["output"])/identifier(config["inputs_from"])/"cases"/identifier(case["case_id"])
+    record = json.loads((folder/"result.json").read_text())
+    patch = (folder/"candidate.patch").read_text()
+    if (not patch or not record["generated"] or record["case_id"] != case["case_id"]
+            or record["target_commit"] != case["target_commit"] or digest(patch) != record["patch_sha256"]):
+        raise ValueError(f"draft mismatch: {folder.name}")
+    return patch
 
 
 class Files:
@@ -117,7 +138,7 @@ class Files:
 def generate(files: Files, config: dict, name: str, prompt: str) -> None:
     start = time.monotonic()
     cfg = config["agent"]
-    result = dict(case_id=name, version="H0", started=now(), model=cfg["model"],
+    result = dict(case_id=name, version=config.get("experiment", {}).get("version", "H0"), started=now(), model=cfg["model"],
                   reasoning_effort=cfg.get("reasoning_effort"), prompt_sha256=digest(prompt),
                   turns=0, tool_calls=0, generated=False, files_changed=0, additions=0, deletions=0,
                   usage=dict(requests=0, total=0, cost=0))
@@ -129,10 +150,14 @@ def generate(files: Files, config: dict, name: str, prompt: str) -> None:
         files.save("upstream.json", links)
         result["target_commit"] = case["target_commit"]
         message = user_message(case["crash_report"], case["repro_syz"])
+        draft = read_draft(config, case) if refinement.mode(mechanisms(cfg)) else None
+        if draft and files.clean(draft) != draft:
+            raise ValueError("draft contains sensitive data")
         model = Model(cfg, prompt, files.clean(message), files.log)
         progress("Preparing workspace...")
         session, patch = run(model, Path(case["source_repository"]), case["target_commit"],
-                             max_duration=config["limits"]["max_duration"], sandbox=config.get("sandbox"))
+                             max_duration=config["limits"]["max_duration"], sandbox=config.get("sandbox"),
+                             mechanisms=mechanisms(cfg), draft=draft)
         result.update(session)
         if files.clean(patch) != patch:
             raise ValueError("candidate contains sensitive data")
@@ -142,6 +167,8 @@ def generate(files: Files, config: dict, name: str, prompt: str) -> None:
         result.update(termination="case_error", error=f"{type(exc).__name__}: {exc}")
     if model:
         result["usage"] = model.stats()
+    if "refinement" in result:
+        files.save("refinement.json", result["refinement"])
     files.save("usage.json", result["usage"])
     files.save("final_response.json", result.pop("final", None))
     result.update(ended=now(), seconds=time.monotonic()-start)
@@ -154,7 +181,7 @@ def generate(files: Files, config: dict, name: str, prompt: str) -> None:
     progress(f"{status} · {reason} · {result['seconds']:.1f}s")
 
 
-def review(files: Files, config: dict) -> None:
+def review(files: Files, config: dict, *, fresh: bool = False) -> None:
     start, started = time.monotonic(), now()
     root = files.root
     case = json.loads((root/"result.json").read_text())
@@ -162,24 +189,50 @@ def review(files: Files, config: dict) -> None:
         progress("Skipping review (no patch)")
         return
     index = max((int(p.stem.split("-")[1]) for p in root.glob("review-*.json")), default=0)+1
-    progress(f"Starting external review (attempt {index})")
+    destination = f"review-{index:06}.json"
     def log(event: str, data: object) -> None:
         if event in ("request", "request_error"):
             files.show(event, data, "Reviewer")
         with (root/"review.jsonl").open("a") as stream:
             print(files.clean(json.dumps(dict(time=now(), attempt=index, event=event, data=data),
                                          ensure_ascii=False)), file=stream)
-    try:
-        patch = (root/"candidate.patch").read_bytes().decode()
-        if not patch or digest(patch) != case["patch_sha256"]:
-            raise ValueError("candidate changed")
-        links = json.loads((root/"upstream.json").read_text())
-        outcome = evaluate(config["reviewer"], case["target_commit"], links, patch, log)
-    except Exception as exc:
-        outcome = dict(success=False, error=f"{type(exc).__name__}: {exc}", usage={"cost":None})
-    outcome.update(started=started, ended=now(), seconds=time.monotonic()-start,
-                   config=config["reviewer"], patch_sha256=case["patch_sha256"])
-    files.save(f"review-{index:06}.json", outcome)
+    snapshot = config.get("_review_snapshot") or review_cache.freeze(config)
+    case, links, patch = review_cache.inputs(root)
+    key = review_cache.key_for(snapshot, case, links, patch)
+    cache = Path(config["output"])/".review_cache"/(key+".json")
+
+    def request():
+        progress(f"Starting external review (attempt {index})")
+        result = evaluate(config["reviewer"], case["target_commit"], links, patch, log,
+                          instructions=snapshot["instructions"])
+        if result["success"] and snapshot["expected"] and (
+                review_cache.effective(result["raw"]) != snapshot["expected"]):
+            result.update(success=False, average=None, error="reviewer_profile_mismatch")
+        return result
+
+    def save(outcome):
+        outcome.update(started=started, ended=now(), seconds=time.monotonic()-start,
+                       config=config["reviewer"], patch_sha256=case["patch_sha256"],
+                       cache_hit="cache_source" in outcome, cache_bypass=fresh, cache_key=key)
+        files.save(destination, outcome)
+
+    if fresh:
+        outcome = request()
+        save(outcome)
+    else:
+        with review_cache.locked(cache):
+            if cache.exists():
+                outcome = review_cache.lookup(cache)
+                if (outcome["patch_sha256"] != case["patch_sha256"]
+                        or outcome["prompt_sha256"] != snapshot["profile"]["prompt_sha256"]):
+                    raise ValueError("cache input mismatch")
+                log("cache_hit", dict(key=key, source=outcome["cache_source"]))
+                progress(f"Using cached review for {case['case_id']}")
+            else:
+                outcome = request()
+            save(outcome)
+            if not outcome["cache_hit"]:
+                review_cache.store(cache, json.loads((root/destination).read_text()), str(root/destination))
     if outcome["success"]:
         status = f"Review complete · {outcome['average']:.1f}/10"
     else:
@@ -187,9 +240,18 @@ def review(files: Files, config: dict) -> None:
     progress(f"{status} · {outcome['seconds']:.1f}s")
 
 
-def batch(root: Path, config: dict, names: list[str], review_only: bool = False) -> None:
+def batch(root: Path, config: dict, names: list[str], review_only: bool = False,
+          jobs: int = 1) -> None:
     prompt = "" if review_only else (root/"system.txt").read_text()
     unique = dict.fromkeys(names)
+    if jobs > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        # Each case has its own checkout, logs and deadline signal.
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            futures = [pool.submit(batch, root, config, [name], review_only) for name in unique]
+            for future in futures:
+                future.result()
+        return
     for index, name in enumerate(unique, 1):
         progress(f"[{index}/{len(unique)}] Case {name}")
         folder = root/"cases"/identifier(name)
@@ -206,7 +268,7 @@ def batch(root: Path, config: dict, names: list[str], review_only: bool = False)
             elif not review_only:
                 progress("Skipping generation (existing result)")
             if review_only or not any(folder.glob("review-*.json")):
-                review(files, config)
+                review(files, config, fresh=config.get("_fresh", False))
             else:
                 progress("Skipping review (existing review)")
         except Exception as exc:

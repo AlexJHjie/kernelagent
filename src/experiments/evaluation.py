@@ -34,12 +34,16 @@ def parse(text: str) -> dict:
     return dict(scores=scores, reasons=reasons, average=average)
 
 
-def evaluate(config: dict, target_commit: str, links: list[str], patch: str, log: Callable) -> dict:
-    instructions = Path(config.get("prompt", "prompts/reviewer.txt")).read_text(encoding="utf-8")
+def review_message(target_commit: str, links: list[str], patch: str) -> str:
     upstream = "\n".join(links)
-    prompt = (f"【目标内核版本】\n{target_commit}\n\n"
+    return (f"【目标内核版本】\n{target_commit}\n\n"
               f"【上游官方修复提交】\n{upstream}\n\n"
               f"【候选补丁】\n{patch}")
+
+
+def evaluate(config: dict, target_commit: str, links: list[str], patch: str, log: Callable,
+             *, instructions: str) -> dict:
+    prompt = review_message(target_commit, links, patch)
     model = Model(config, instructions, prompt, log)
     outcome = dict(success=False, average=None)
     try:

@@ -1,6 +1,6 @@
 # kernelagent
 
-Linux 内核崩溃自动修复研究的 H0 基线。Agent 根据崩溃报告和可选的 `repro.syz` 文本修改源码。实验模式依次生成候选补丁、独立评审、汇总结果。默认平均分 ≥ 9 为高质量候选。项目不运行复现程序或动态验证，评分不能证明缺陷已修复。
+Linux 内核崩溃自动修复研究，采用 H0 基线和 P0 独立评审。Agent 根据崩溃报告和可选的 `repro.syz` 文本修改源码。实验模式依次生成候选补丁、独立评审、汇总结果。默认平均分 ≥ 9 为高质量候选。项目不运行复现程序或动态验证，评分不能证明缺陷已修复。
 
 ## 安装与配置
 
@@ -13,33 +13,47 @@ conda activate kernelagent
 python -m pip install -e .
 ```
 
-## 完整实验
+## 模块边界
 
-终端实时显示 Case 进度、模型请求、工具调用、耗时和评审分数。进度写入标准错误流，汇总只保存到实验目录的 summary.json 和 summary.csv。
+- `src/agent` 提供单次修复接口、CLI、默认提示词和运行工具。它可以独立使用，无需实验模块、评审配置或实验数据。
+- `src/experiments` 调用 Agent 运行批次，负责评审、汇总和[离线分析](analysis/README.md)。实验版本、分组和评分规则只属于这一层。
+- 实验命令入口为 `python -m experiments`。原始运行数据保存在 `experiments/`，分析标注与报告保存在 `analysis/`。
 
-实验模式使用完整 Case ID。首次运行建议只执行第一条。
+## 基线与配对修订
+
+从项目根目录执行。已安装项目时可省略 `PYTHONPATH=src`。模型接口与凭据从本机环境或 `.env` 读取。下一轮研究说明见 [NEXT_SESSION.md](NEXT_SESSION.md)。
+
+`experiments/batch` 是冻结的 H0 基线。每个新实验使用独立 ID。与 H0 对照时使用 `--inputs-from batch` 对齐任务输入和目标提交。普通修订配置 `configs/plain_revision.toml` 读取已有草稿，只能编辑原稿涉及的文件。H0 默认配置直接生成补丁。
 
 ```bash
-# 单例，自动评审并汇总
-python -m experiments run h0_test --case f1d54f488af5e3967ea8e664e514cb1c2820db45
+export PYTHONPATH=src
+python -m unittest discover -s src/experiments -t src
 
-# 多例或全量
-python -m experiments run pair --case f1d54f488af5e3967ea8e664e514cb1c2820db45 f0ec9a394925aafbdf13d0a7e6af4cff860f0ed6
-python -m experiments run batch
-
-# 重评已有补丁，省略 --case 时重评该实验全部候选
-python -m experiments review h0_test --case f1d54f488af5e3967ea8e664e514cb1c2820db45
-python -m experiments review h0_test
-
-# 仅重新汇总，离线执行
-python -m experiments summary h0_test
+# 使用同一实验 ID 从 Debug 5 例扩展到 Dev 20 例
+python -m experiments run plain_dev --config configs/plain_revision.toml --inputs-from batch --split debug --jobs 4
+python -m experiments run plain_dev --config configs/plain_revision.toml --inputs-from batch --split dev --jobs 4
+python -m experiments compare batch plain_dev --split dev
 ```
 
-重复同一条 `run` 命令可续跑，已有生成结果的 Case 会跳过生成。重生成请换实验名。各命令可追加 `--config configs/h0.toml`。
+同一实验重跑会跳过已有结果。提示词、模型参数或输入来源变化后使用新 ID。实验只向生成端提供任务输入及当前模式允许的材料。分组标签、上游修复和评分保留在评测端。分组与来源见 [datasets/statistics.md](datasets/statistics.md)。
+
+## P0 评审
+
+评审使用 `gpt-6.1-sol` 和 `medium`。运行前校验接口地址指纹、配置及提示词，收到结果后核验响应参数与搜索工具。[评审参数锁](configs/reviewer.lock.json)
+
+相同案例、目标提交、参考链接、补丁、评审消息及评审配置复用首次完整评分。缓存位于 `experiments/.review_cache/`。单独复评会追加回执，更新指定实验的汇总。稳定性实验在单独目录下进行三轮独立评审。
+
+```bash
+python -m experiments seed-cache batch
+python -m experiments review plain_dev --config configs/plain_revision.toml --fresh --split debug
+python -m experiments summary plain_dev
+python -m experiments.stability p0 --source batch --jobs 4
+python -m experiments.analysis.stability experiments/.stability/p0 analysis/stability/p0
+```
 
 ## 独立修复
 
-`python -m agent` 与 `kernelagent` 等价，只输出补丁，不调用评审。支持唯一 ID 前缀。
+`python -m agent` 与 `kernelagent` 等价，只输出补丁，不调用评审。支持唯一 ID 前缀。默认使用包内提示词及环境变量。若此前自定义过 H0 配置，请显式传入 `--config configs/h0.toml`。
 
 ```bash
 python -m agent --case f1d54f48 > candidate.patch
@@ -59,8 +73,8 @@ python -m experiments --help
 kernelagent/
 ├── src/
 │   ├── agent/              # 独立修复、模型、工具与沙箱
-│   └── experiments/        # 调度、评审、统计
-├── tests/                  # 离线补丁工具测试
+│   └── experiments/        # 调度、评审、统计与离线分析
+├── analysis/               # 标注、报告和分析文档
 ├── prompts/                # repair_agent.txt、reviewer.txt
 ├── configs/h0.toml
 ├── KBenchSYZ/              # Case 元数据

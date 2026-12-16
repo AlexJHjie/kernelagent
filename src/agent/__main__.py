@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 from . import run
 from .cases import load_record, repair_input, user_message
-from .config import model_config
+from .config import mechanisms, model_config, system_prompt
 from .model import Model, error_preview
 from .sandbox import check
 
@@ -27,6 +27,7 @@ def main() -> None:
     parser.add_argument("--target", help="full target commit SHA")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--repro", type=Path, help="optional repro.syz text for manual mode")
+    parser.add_argument("--draft", type=Path, help="candidate Git diff for refinement")
     parser.add_argument("--config", type=Path, help="optional TOML file")
     parser.add_argument("--prompt", type=Path, help="override the default system prompt")
     args = parser.parse_args()
@@ -34,8 +35,6 @@ def main() -> None:
     if args.case is not None:
         if args.repro is not None or any(item is not None for item in manual):
             parser.error("--case cannot be combined with --repository, --target, --report or --repro")
-        if args.config is None and Path("configs/h0.toml").is_file():
-            args.config = Path("configs/h0.toml")
     elif not all(manual):
         parser.error("provide --case or all of --repository, --target and --report")
     load_dotenv(".env")
@@ -50,18 +49,24 @@ def main() -> None:
             message = user_message(args.report.read_text(), args.repro.read_text() if args.repro else None)
         settings = model_config(cfg.get("agent", dict(
             api_type="responses", base_url="${OPENAI_BASE_URL}", api_key_env="OPENAI_API_KEY",
-            model="${EXPERT_MODEL}", reasoning_effort="${EXPERT_REASONING_EFFORT}")))
+            model="${EXPERT_MODEL}", reasoning_effort="${EXPERT_REASONING_EFFORT}",
+            request_timeout=180 if args.case is not None else 120)))
         key = os.getenv(settings["api_key_env"])
         if not key or not settings["base_url"] or not settings["model"]:
             parser.error("missing model, URL or API key")
-        prompt = args.prompt or Path(cfg.get("prompt", "prompts/repair_agent.txt"))
-        model = Model(settings, prompt.read_text(), message.replace(key, "[REDACTED]"), log_error)
+        prompt = args.prompt or Path(cfg.get("prompt", Path(__file__).with_name("repair_agent.txt")))
+        enabled = mechanisms(settings)
+        model = Model(settings, system_prompt(prompt.read_text(), enabled), message.replace(key, "[REDACTED]"), log_error)
         limits = cfg.get("limits", {})
         if set(limits) - {"max_duration"}:
             parser.error("[limits] accepts only max_duration")
         sandbox = cfg.get("sandbox", {})
         check(sandbox)
-        session, patch = run(model, repository, target, sandbox=sandbox, **limits)
+        draft = args.draft.read_text() if args.draft else None
+        if draft and key in draft:
+            parser.error("draft contains sensitive data")
+        session, patch = run(model, repository, target, sandbox=sandbox, mechanisms=enabled,
+                             draft=draft, **limits)
         if key in patch:
             parser.error("candidate contains sensitive data")
         sys.stdout.write(patch)

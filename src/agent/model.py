@@ -94,6 +94,8 @@ class Model:
             body.update(instructions=self.system, input=list(self.history), store=False,
                         tools=[t if "type" in t else dict(t, type="function", strict=False)
                                for t in tools])
+            if len(tools)==1 and tools[0].get("name") in ("assessment","revision"):
+                body.update(tool_choice="required", parallel_tool_calls=False, max_output_tokens=4096)
             if effort:
                 body["reasoning"] = {"effort": effort}
             if cfg.get("include_encrypted_reasoning", bool(effort)):
@@ -116,6 +118,9 @@ class Model:
                 if resp.is_success:
                     return resp.json()
                 self.log("request_error", http_error(resp, key))
+                if any(marker in resp.text.lower() for marker in
+                       ("content_filter", "content_policy_violation", "safety_violation", "safety_identifier_blocked")):
+                    raise RuntimeError("safety_filter")
                 if "context_length" in resp.text or "maximum context" in resp.text.lower():
                     raise RuntimeError("context_length_exceeded")
                 error = f"http_{resp.status_code}"
@@ -140,10 +145,16 @@ class Model:
                           reasoning=(u.get(suffix+"_tokens_details") or {}).get("reasoning_tokens") or 0,
                           searches=sum(i["type"] == "web_search_call" for i in items))
         self.log("response", d)
+        if ((d.get("incomplete_details") or {}).get("reason") == "content_filter"
+                or any(p.get("type") == "refusal" for i in items if i["type"] == "message"
+                       for p in i["content"])):
+            raise RuntimeError("model_refusal_or_content_filter")
         if d.get("error") or d.get("status") in ("failed", "incomplete", "cancelled"):
             raise RuntimeError((d.get("error") or {}).get("code") or "incomplete_response")
         if self.chat:
             choice = d["choices"][0]
+            if choice.get("finish_reason") == "content_filter" or choice["message"].get("refusal"):
+                raise RuntimeError("model_refusal_or_content_filter")
             if choice.get("finish_reason") == "length":
                 raise RuntimeError("incomplete_response")
             msg = choice["message"]

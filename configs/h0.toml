@@ -30,8 +30,9 @@ prompt = "prompts/reviewer.txt"
 api_type = "responses"
 base_url = "${OPENAI_BASE_URL}"
 api_key_env = "OPENAI_API_KEY"
-model = "${EXPERT_REVIEWER_MODEL}"
-reasoning_effort = "${EXPERT_REVIEWER_REASONING_EFFORT}"
+model = "gpt-6.1-sol"
+reasoning_effort = "medium"
+lock = "configs/reviewer.lock.json"
 request_timeout = 300
 max_retries = 2
 # prices = { input = 1.0, cached = 0.5, output = 3.0, web_search = 0.01 }

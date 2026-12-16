@@ -5,4 +5,9 @@ __pycache__/
 work/
 KBenchSYZ/
 
-batch/
+/analysis/
+datasets/
+NEXT_SESSION.md
+NEXT_SESSION_01.md
+PLAN.md
+total_cases.csv

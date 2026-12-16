@@ -1,6 +1,7 @@
 """Translate context edits to one Git patch before touching the working tree."""
 import re
 from collections.abc import Callable
+from functools import cache
 
 from .history import TREE, safe
 
@@ -13,30 +14,76 @@ NO_NL = r"\ No newline at end of file"
 RANGE = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@.*")
 
 
-def locate(source: list[str], pattern: list[str], start: int, eof: bool, name: str) -> int:
-    """Try exact, then rstrip, then strip. Reject ambiguity at each stage."""
-    last = len(source) - len(pattern)
+class MissingContext(ValueError):
+    """The forward cursor could not locate the requested text."""
+
+
+def function_bounds(source: list[str], symbol: str, name: str) -> tuple[int, int]:
+    """Only accept a unique C definition with a conventional top-level body."""
+    if not re.fullmatch(r'[a-zA-Z_]\w*', symbol):
+        raise ValueError(f"{name}: invalid function anchor")
+    # Require a declaration at column zero, ignore prototypes and calls, and
+    # bound the search at the closing brace, even if the requested text moved.
+    signature = re.compile(r'^(?:[A-Za-z_]\w*[ \t*]+)*' + symbol + r'\s*\(')
+    blocks = []
+    for i, line in enumerate(source):
+        if not signature.match(line):
+            continue
+        declaration = '\n'.join(source[i:i+16])
+        opening = re.match(r'[^{};]*\)\s*\{', declaration)
+        if not opening:
+            continue
+        first = i + opening[0].count('\n')
+        for end in range(first+1, len(source)):
+            if source[end].startswith('{'):
+                break
+            if source[end].startswith('}'):
+                blocks.append((i, end + 1))
+                break
+        else:
+            raise ValueError(f"{name}: unterminated function anchor")
+    if len(blocks) != 1:
+        raise ValueError(f"{name}: ambiguous or missing function anchor {symbol}")
+    return blocks[0]
+
+
+def locate(source: list[str], pattern: list[str], start: int, eof: bool, name: str,
+           *, stop: int | None = None, repeat: int = 1) -> int:
+    """An identical run of N edits may consume exactly N disjoint exact matches."""
+    last = (len(source) if stop is None else stop) - len(pattern)
     for trim in (lambda text: text, str.rstrip, str.strip):
         wanted = [trim(line) for line in pattern]
-        match = None
+        matches = []
         for pos in range(max(start, last) if eof else start, last + 1):
             if trim(source[pos]) != wanted[0]:
                 continue
             if all(trim(source[pos+i]) == value for i, value in enumerate(wanted)):
-                if match is not None:
+                if len(matches) >= repeat or (matches and matches[-1]+len(pattern) > pos):
                     raise ValueError(f"{name}: ambiguous context, add surrounding lines or an @@ anchor")
-                match = pos
-        if match is not None:
-            return match
-    raise ValueError(f"{name}: context not found, re-read the current file")
+                matches.append(pos)
+        if len(matches) == repeat:
+            return matches[0]
+        if repeat > 1:
+            raise ValueError(f"{name}: repeated edits need the same number of exact matches")
+    raise MissingContext(f"{name}: context not found, re-read the current file")
 
 
 def context_hunk(source: list[str], body: list[str], cursor: int, anchor: str,
-                 eof: bool, name: str) -> tuple[int, int, list[str]]:
-    if anchor:
-        cursor = locate(source, [anchor], cursor, False, name) + 1
+                 eof: bool, name: str, repeat: int = 1) -> tuple[int, int, list[str]]:
+    stop = len(source)
+    if anchor.startswith("function "):
+        begin, stop = function_bounds(source, anchor[9:].strip(), name)
+        cursor = max(cursor, begin)
+    elif anchor:
+        # A line anchor must be unique in the entire file, even for later hunks.
+        pos = locate(source, [anchor], 0, False, name)
+        cursor = max(cursor, pos + 1)
+        if name.endswith(('.c', '.h')):
+            stop = next((i+1 for i in range(pos, stop) if source[i].startswith('}')), stop)
     old = [line[1:] for line in body if line[0] in " -"]
-    start = locate(source, old, cursor, eof, name) if old else len(source)
+    if anchor and (not old or (eof and stop < len(source))):
+        raise ValueError(f"{name}: include existing lines within the requested anchor")
+    start = locate(source, old, cursor, eof, name, stop=stop, repeat=repeat) if old else len(source)
     pos = start
     exact = []
     for line in body:
@@ -48,7 +95,52 @@ def context_hunk(source: list[str], body: list[str], cursor: int, anchor: str,
     return start, pos, exact
 
 
-def normalize(patch: str, read: Callable[[str], str]) -> tuple[bytes, list[str]]:
+def _ordered_updates(lines, read):
+    """Retry only plain Codex updates, proving every placement on the same draft."""
+    if lines[0] != BEGIN or lines[-1] != END:
+        return None
+    out = [BEGIN]
+    changed = False
+    i = 1
+    while i < len(lines)-1:
+        if not lines[i].startswith(UPDATE):
+            return None
+        name = safe(lines[i][len(UPDATE):].strip().removeprefix(TREE + "/"))
+        out.append(lines[i])
+        i += 1
+        source = read(name).removesuffix("\n").split("\n")
+        spans = []
+        while i < len(lines)-1 and lines[i] == "@@":
+            begin = i
+            i += 1
+            while i < len(lines)-1 and lines[i].startswith((" ", "-", "+")):
+                if lines[i].startswith(("--- ", "+++ b/")):
+                    return None
+                i += 1
+            body = lines[begin+1:i]
+            old = [row[1:] for row in body if row[0] in " -"]
+            if not any(row.strip() for row in old):
+                return None
+            # locate rejects multiple matches. Do not accept a whitespace
+            # approximation even if the ordinary forward parser would.
+            start = locate(source, old, 0, False, name)
+            end = start + len(old)
+            if source[start:end] != old:
+                return None
+            spans.append((start, end, lines[begin:i]))
+        if not spans:
+            return None
+        ordered = sorted(spans, key=lambda span: span[0])
+        if any(a[1] > b[0] for a, b in zip(ordered, ordered[1:])):
+            return None
+        changed |= ordered != spans
+        for _, _, hunk in ordered:
+            out.extend(hunk)
+    return out + [END] if changed else None
+
+
+def normalize(patch: str, read: Callable[[str], str], *,
+              check_positions: bool = False) -> tuple[bytes, list[str]]:
     """Accept Codex add/update blocks, plain unified diffs and unnumbered @@ hunks."""
     if not isinstance(patch, str) or "\x00" in patch:
         raise ValueError("expected a text patch")
@@ -56,6 +148,19 @@ def normalize(patch: str, read: Callable[[str], str]) -> tuple[bytes, list[str]]
     if patch.lstrip("\r\n").partition("\n")[0].endswith("\r"):
         patch = patch.replace("\r\n", "\n")
     lines = patch.strip("\n").split("\n")
+    if not check_positions:
+        return _normalize(lines, read, False)
+    read = cache(read)
+    try:
+        return _normalize(lines.copy(), read, True)
+    except MissingContext:
+        ordered = _ordered_updates(lines, read)
+        if ordered is None:
+            raise
+        return _normalize(ordered, read, True)
+
+
+def _normalize(lines, read, check_positions):
     if lines[0] == BEGIN:
         if lines[-1] != END:
             raise ValueError("missing *** End Patch")
@@ -117,6 +222,11 @@ def normalize(patch: str, read: Callable[[str], str]) -> tuple[bytes, list[str]]
             before = sum(line[0] in " -" for line in body)
             after = sum(line[0] in " +" for line in body)
             numbered = RANGE.fullmatch(marker)
+            if not new and source is None and (not numbered or check_positions):
+                text = read(name)
+                crlf = "\r\n" in text and text.count("\r\n") == text.count("\n")
+                missing_lf = bool(text) and not text.endswith("\n")
+                source = text.removesuffix("\n").split("\n") if text else []
             if new:
                 if before or hunks:
                     raise ValueError(f"{name}: new file requires only + lines")
@@ -125,16 +235,26 @@ def normalize(patch: str, read: Callable[[str], str]) -> tuple[bytes, list[str]]
                 start = int(numbered[1]) - int(before > 0)
                 if start < cursor:
                     raise ValueError(f"{name}: overlapping or out-of-order hunks")
+                if check_positions:
+                    old = [line[1:] for line in body if line[0] in " -"]
+                    # git apply otherwise relocates stale numbered hunks by
+                    # searching for the same text elsewhere in the file.
+                    if source[start:start+before] != old or not old:
+                        raise ValueError(f"{name}: stale or missing numbered context")
                 cursor = start + before
             else:
                 if NO_NL in body:
                     raise ValueError(f"{name}: use numbered ranges with no-newline markers")
-                if source is None:
-                    text = read(name)
-                    crlf = "\r\n" in text and text.count("\r\n") == text.count("\n")
-                    missing_lf = bool(text) and not text.endswith("\n")
-                    source = text.removesuffix("\n").split("\n") if text else []
-                start, cursor, body = context_hunk(source, body, cursor, marker[3:], eof, name)
+                repeat = 1
+                if marker == "@@" and before and not eof:
+                    # Count only consecutive identical replacements. Recheck
+                    # each remaining suffix as the cursor advances.
+                    j = i
+                    width = 1 + len(body)
+                    while lines[j:j+width] == ["@@", *body]:
+                        repeat += 1
+                        j += width
+                start, cursor, body = context_hunk(source, body, cursor, marker[3:], eof, name, repeat)
                 if crlf:
                     body = [line + "\r" if line.startswith("+") and not line.endswith("\r") else line
                             for line in body]

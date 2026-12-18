@@ -18,7 +18,8 @@ class MissingContext(ValueError):
     """The forward cursor could not locate the requested text."""
 
 
-def function_bounds(source: list[str], symbol: str, name: str) -> tuple[int, int]:
+def function_bounds(source: list[str], symbol: str, name: str, *,
+                    standalone_brace: bool = False) -> tuple[int, int]:
     """Only accept a unique C definition with a conventional top-level body."""
     if not re.fullmatch(r'[a-zA-Z_]\w*', symbol):
         raise ValueError(f"{name}: invalid function anchor")
@@ -34,8 +35,14 @@ def function_bounds(source: list[str], symbol: str, name: str) -> tuple[int, int
         if not opening:
             continue
         first = i + opening[0].count('\n')
+        if standalone_brace and source[first] != "{":
+            # A one-line definition has no following column-zero closing
+            # brace. Do not let the scan silently skip a duplicate definition.
+            raise ValueError(f"{name}: unsupported or duplicate function anchor {symbol}")
         for end in range(first+1, len(source)):
             if source[end].startswith('{'):
+                if standalone_brace:
+                    raise ValueError(f"{name}: cannot establish function boundary for {symbol}")
                 break
             if source[end].startswith('}'):
                 blocks.append((i, end + 1))
@@ -48,10 +55,11 @@ def function_bounds(source: list[str], symbol: str, name: str) -> tuple[int, int
 
 
 def locate(source: list[str], pattern: list[str], start: int, eof: bool, name: str,
-           *, stop: int | None = None, repeat: int = 1) -> int:
+           *, stop: int | None = None, repeat: int = 1, exact_only: bool = False) -> int:
     """An identical run of N edits may consume exactly N disjoint exact matches."""
     last = (len(source) if stop is None else stop) - len(pattern)
-    for trim in (lambda text: text, str.rstrip, str.strip):
+    variants = (lambda text: text, str.rstrip, str.strip)
+    for trim in (variants[:1] if exact_only else variants):
         wanted = [trim(line) for line in pattern]
         matches = []
         for pos in range(max(start, last) if eof else start, last + 1):
@@ -59,13 +67,95 @@ def locate(source: list[str], pattern: list[str], start: int, eof: bool, name: s
                 continue
             if all(trim(source[pos+i]) == value for i, value in enumerate(wanted)):
                 if len(matches) >= repeat or (matches and matches[-1]+len(pattern) > pos):
-                    raise ValueError(f"{name}: ambiguous context, add surrounding lines or an @@ anchor")
+                    raise ValueError(
+                        f"{name}: ambiguous context at lines {matches[0] + 1} and {pos + 1}. "
+                        "Re-read both sites and include unique surrounding lines. "
+                        "For C functions use @@ function NAME instead of @@.")
                 matches.append(pos)
         if len(matches) == repeat:
             return matches[0]
         if repeat > 1:
             raise ValueError(f"{name}: repeated edits need the same number of exact matches")
+    if exact_only:
+        raise ValueError(f"{name}: exact context not found inside the anchored function. "
+                         "Re-read it and preserve indentation.")
     raise MissingContext(f"{name}: context not found, re-read the current file")
+
+
+# Strip C comments and quoted literals before counting structural braces. Leave
+# unterminated tokens visible so unsupported syntax fails closed.
+_C_LITERAL = re.compile(
+    r'//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|' + r"'(?:[^'\\\n]|\\.)*'", re.S)
+
+
+def _code(text, name):
+    clean = _C_LITERAL.sub(lambda m: "\n" * m[0].count("\n"), text)
+    if any(token in clean for token in ("/*", "*/", '"', "'")):
+        raise ValueError(f"{name}: unverified C comment or literal in anchored scope")
+    return clean
+
+
+def _check_body(text, name):
+    """Both the original and edited body must keep the same outer braces."""
+    code = _code(text, name)
+    if not code.endswith("\n}") or re.search(r"(?m)^[ \t]*#|\\$", text):
+        raise ValueError(f"{name}: unsupported function boundary or preprocessor directive")
+    depth = 0
+    for brace in re.findall(r"[{}]", code[:-1]):
+        depth += 1 if brace == "{" else -1
+        if depth < 1:
+            raise ValueError(f"{name}: edit escapes the anchored function")
+    if depth != 1:
+        raise ValueError(f"{name}: unbalanced C function body")
+
+
+def _declaration_scope(source, body, cursor, name):
+    """Recognize an exact prefix of a conventional file-scope C definition."""
+    header = [line[1:] for line in body]
+    match = re.match(r"(?:(?:static|inline|__inline|const|unsigned|signed|long)[ \t]+)*"
+                     r"(?:void|bool|int|char|short|long|size_t|ssize_t|struct[ \t]+\w+)"
+                     r"[ \t*]+([A-Za-z_]\w*)[ \t]*\(", header[0])
+    if not match or source.count(header[0]) != 1:
+        raise ValueError(f"{name}: expected the exact first line of one C function definition")
+    symbol = match[1]
+    begin, stop = function_bounds(source, symbol, name, standalone_brace=True)
+    if begin < cursor:
+        raise ValueError(f"{name}: repeated or out-of-order function anchor {symbol}")
+    # A first line may stop midway through a multiline parameter list. Verify
+    # the remaining signature in the source and every supplied line verbatim.
+    opening = next((i for i in range(begin + 1, stop) if source[i] == "{"), None)
+    if (opening is None or source[stop - 1] != "}" or len(header) > opening - begin + 1
+            or source[begin:begin + len(header)] != header
+            or not re.fullmatch(r"[\w\s*,\[\]]*\)", "\n".join(source[begin:opening])[match.end():])):
+        raise ValueError(f"{name}: stale or unsupported C function declaration for {symbol}")
+    # Reject declarations inside comments or nested bodies. Conservatively
+    # decline preprocessor-dependent or unbalanced scopes rather than widening
+    # the search to the next function.
+    prefix = _code("\n".join(source[:begin]), name)
+    conditions = re.findall(r"(?m)^[ \t]*#[ \t]*(if|ifdef|ifndef|endif)\b", prefix)
+    if (prefix.endswith("\\") or (begin and source[begin - 1].endswith("\\"))
+            or prefix.count("{") != prefix.count("}")
+            or len(conditions) != 2 * conditions.count("endif")):
+        raise ValueError(f"{name}: cannot verify file-scope function {symbol}")
+    _check_body("\n".join(source[opening:stop]), name)
+    return opening + 1, stop
+
+
+def _scoped_edit(source, body, cursor, scope, name):
+    """Require one exact match in the entire function, even for later hunks."""
+    begin, stop = scope
+    old = [line[1:] for line in body if line[0] in " -"]
+    new = [line[1:] for line in body if line[0] in " +"]
+    if old == new or not any(line.strip(" \t{}") for line in old):
+        raise ValueError(f"{name}: include an existing statement and a real change in this function")
+    start = locate(source, old, begin, False, name, stop=stop, exact_only=True)
+    end = start + len(old)
+    if start < cursor:
+        raise ValueError(f"{name}: overlapping or out-of-order edits in anchored function")
+    if end == stop and body[-1] != " }":
+        raise ValueError(f"{name}: keep the closing brace as the last context line")
+    _check_body("\n".join(source[begin - 1:start] + new + source[end:stop]), name)
+    return start, end, body
 
 
 def context_hunk(source: list[str], body: list[str], cursor: int, anchor: str,
@@ -118,6 +208,8 @@ def _ordered_updates(lines, read):
                     return None
                 i += 1
             body = lines[begin+1:i]
+            if not any(row.startswith(("+", "-")) for row in body):
+                return None  # A standalone declaration must never participate in reordering.
             old = [row[1:] for row in body if row[0] in " -"]
             if not any(row.strip() for row in old):
                 return None
@@ -161,10 +253,17 @@ def normalize(patch: str, read: Callable[[str], str], *,
 
 
 def _normalize(lines, read, check_positions):
-    if lines[0] == BEGIN:
+    wrapped = lines[0] == BEGIN
+    if wrapped:
         if lines[-1] != END:
             raise ValueError("missing *** End Patch")
         lines.pop(0)
+        # Models occasionally emit the outer wrapper twice.  It carries no
+        # edit semantics, so discard repeated wrappers before parsing file
+        # headers while keeping malformed inner content subject to normal
+        # validation.
+        while lines and lines[0] == BEGIN:
+            lines.pop(0)
     if lines and lines[-1] == END:
         lines.pop()
     output, names = [], []
@@ -195,9 +294,13 @@ def _normalize(lines, read, check_positions):
         source = None
         crlf = missing_lf = False
         cursor = delta = hunks = 0
+        scope = None
+        has_numbered = False
+        needs_edit = False
         while i < len(lines):
             marker = lines[i]
-            if marker == "@@" or marker.startswith("@@ "):
+            bare = marker == "@@"
+            if bare or marker.startswith("@@ "):
                 i += 1
             elif codex and not hunks and marker.startswith((" ", "+", "-")):
                 marker = "@@"
@@ -217,8 +320,15 @@ def _normalize(lines, read, check_positions):
             eof = i < len(lines) and lines[i] == EOF
             if eof:
                 i += 1
-            if not any(line[0] in "+-" for line in body):
-                raise ValueError(f"{name}: hunk has no changes")
+            declaration = not any(line[0] in "+-" for line in body)
+            if declaration and not (
+                    wrapped and codex and not new and not needs_edit and name.endswith((".c", ".h"))
+                    and bare and not has_numbered and not eof and body
+                    and all(line.startswith(" ") for line in body)
+                    and i < len(lines) and lines[i] == "@@"):
+                raise ValueError(f"{name}: hunk has no changes. Use @@ function NAME before the edit.")
+            if scope and (not bare or eof):
+                raise ValueError(f"{name}: expected an unnumbered edit within the anchored function")
             before = sum(line[0] in " -" for line in body)
             after = sum(line[0] in " +" for line in body)
             numbered = RANGE.fullmatch(marker)
@@ -227,11 +337,16 @@ def _normalize(lines, read, check_positions):
                 crlf = "\r\n" in text and text.count("\r\n") == text.count("\n")
                 missing_lf = bool(text) and not text.endswith("\n")
                 source = text.removesuffix("\n").split("\n") if text else []
+            if declaration:
+                scope = _declaration_scope(source, body, cursor, name)
+                needs_edit = True  # Never silently skip a context-only hunk.
+                continue
             if new:
                 if before or hunks:
                     raise ValueError(f"{name}: new file requires only + lines")
                 start = 0
             elif numbered:
+                has_numbered = True
                 start = int(numbered[1]) - int(before > 0)
                 if start < cursor:
                     raise ValueError(f"{name}: overlapping or out-of-order hunks")
@@ -246,7 +361,7 @@ def _normalize(lines, read, check_positions):
                 if NO_NL in body:
                     raise ValueError(f"{name}: use numbered ranges with no-newline markers")
                 repeat = 1
-                if marker == "@@" and before and not eof:
+                if not scope and marker == "@@" and before and not eof:
                     # Count only consecutive identical replacements. Recheck
                     # each remaining suffix as the cursor advances.
                     j = i
@@ -254,7 +369,11 @@ def _normalize(lines, read, check_positions):
                     while lines[j:j+width] == ["@@", *body]:
                         repeat += 1
                         j += width
-                start, cursor, body = context_hunk(source, body, cursor, marker[3:], eof, name, repeat)
+                if scope:
+                    start, cursor, body = _scoped_edit(source, body, cursor, scope, name)
+                    needs_edit = False
+                else:
+                    start, cursor, body = context_hunk(source, body, cursor, marker[3:], eof, name, repeat)
                 if crlf:
                     body = [line + "\r" if line.startswith("+") and not line.endswith("\r") else line
                             for line in body]

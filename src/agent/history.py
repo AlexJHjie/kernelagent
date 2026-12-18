@@ -32,7 +32,7 @@ def query(ws, cwd: str, args: list[str], deadline: float, stop: threading.Event)
     flags = []
     allowed = {"log": r"-p|--oneline|--stat|--name-only|-\d{1,3}",
                "show": r"--oneline|--stat|--name-only",
-               "diff": r"--stat|--name-only", "blame": r"-L"}
+               "diff": r"--stat|--name-only|--check", "blame": r"-L"}
     if op not in allowed:
         raise ValueError("supported: log, show, blame, diff")
     while args and re.fullmatch(allowed[op], args[0]):

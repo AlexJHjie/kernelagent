@@ -25,10 +25,18 @@ def cached_text(downloads: Path, link: str) -> str:
     return (downloads / hashlib.sha256(url.encode()).hexdigest()).read_text(errors="replace")
 
 
+_TRACKER = re.compile(
+    r"(?im)^[ \t]*#[ \t]*https?://syzkaller\.appspot\.com/bug\?(?:ext)?id=[a-f0-9]+[ \t]*\r?\n?"
+)
+
+
 def user_message(report: str, repro_syz: str | None = None) -> str:
-    if not repro_syz or not repro_syz.strip():
+    """Keep original task data on disk. Remove tracker metadata from model input."""
+    report = _TRACKER.sub("", report)
+    repro = _TRACKER.sub("", repro_syz or "")
+    if not repro.strip():
         return report
-    return f"=== crash.report ===\n{report}\n\n=== repro.syz ===\n{repro_syz}"
+    return f"=== crash.report ===\n{report}\n\n=== repro.syz ===\n{repro}"
 
 
 def repair_input(config: dict, name: str, record: dict) -> dict:

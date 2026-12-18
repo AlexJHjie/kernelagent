@@ -1,11 +1,11 @@
 """Pair experiment summaries by case id, keeping unscored runs visible."""
-import csv
 import hashlib
 import json
 from collections import Counter
 from pathlib import Path
 from statistics import mean
 
+from .. import legacy
 from .attribution import read_index
 from .diagnostics import HEADER, diagnostic
 from .sota import DATA, METRICS, PASS, FAIL, table, write
@@ -18,7 +18,7 @@ FILTERS = ("content_filter", "content_policy_violation", "safety_filter",
 
 def read_run(root: Path):
     with (root/'summary.csv').open(encoding='utf-8-sig', newline='') as stream:
-        rows = list(csv.DictReader(stream))
+        rows = list(legacy.rows(stream))
     index = {r['case_id']: r for r in rows}
     meta = json.loads((root/'summary.json').read_text())
     if not index or len(index) != len(rows) or len(rows) != meta['total']:
@@ -37,7 +37,7 @@ def read_run(root: Path):
 
 def status(row, directory):
     if row is None:
-        return '缺失', '—'
+        return 'Missing', '—'
     result = directory/'result.json'
     data = json.loads(result.read_text()) if result.exists() else {}
     mode = (data.get('refinement') or {}).get('mode', '—')
@@ -46,12 +46,12 @@ def status(row, directory):
     reviews = sorted(directory.glob("review-*.json"))
     error = (json.loads(reviews[-1].read_text()) if reviews else data).get('error','')
     if any(v in error.lower() for v in FILTERS):
-        return '拒答或安全拦截', mode
+        return 'Refusal or safety filter', mode
     if 'insufficient_evidence' in error:
-        return '证据不足', mode
+        return 'Insufficient evidence', mode
     if row['generated'] != 'True':
-        return ('空补丁' if row['termination'] in ('finish','final_text') else '生成异常'), mode
-    return ('评审异常' if reviews else '待评审'), mode
+        return ('Empty patch' if row['termination'] in ('finish','final_text') else 'Generation error'), mode
+    return ('Review error' if reviews else 'Pending review'), mode
 
 
 def check_patch(folder):
@@ -85,7 +85,7 @@ def compare(base: Path, trial: Path, out: Path, selected=None):
         raise ValueError("no matching cases or duplicate IDs")
     index = DATA/'results/h0_cases.csv'
     tags = read_index(index) if index.exists() else {}
-    target = '修复完整性'
+    target = 'Repair completeness'
     groups = {k: [] for k in ('improved','regressed','unchanged','unscored')}
     states = Counter()
     verified = 0
@@ -109,42 +109,42 @@ def compare(base: Path, trial: Path, out: Path, selected=None):
         states[old,new] += 1
         delta = ['']*len(SCORES)
         group = 'unscored'
-        patch_status = '未核对'
+        patch_status = 'Unchecked'
         if old in (PASS,FAIL) and new in (PASS,FAIL):
             scored.append(k)
             group = ('unchanged' if old==new else 'improved' if new==PASS else 'regressed')
             before, after = [check_patch(p.parent) for p in inputs]
             if before and after:
-                patch_status = '相同' if before == after else '不同'
+                patch_status = 'Identical' if before == after else 'Different'
                 (same if before == after else changed).append(k)
             delta = [round(float(b[m])-float(a[m]),2) for m in SCORES]
-        groups[group].append([k, tags.get(k, {}).get('修改规模', ''), old, new, mode, patch_status,
+        groups[group].append([k, tags.get(k, {}).get('Change scope', ''), old, new, mode, patch_status,
                               (a or {}).get('average', ''), (b or {}).get('average', ''), *delta])
         costs.append([k,*[(run or {}).get(m,'') for m in COSTS for run in (a,b)]])
-    header = ['case_id','修改规模','基线状态','候选状态','复核模式','补丁字节','基线均分','候选均分',
-              '均分变化', *[m+'变化' for m in METRICS]]
+    header = ['case_id','Change scope','Baseline status','Candidate status','Review mode','Patch bytes','Baseline mean','Candidate mean',
+              'Mean change', *[m+' change' for m in METRICS]]
     out.mkdir(exist_ok=True,parents=True)
     for group, rows in groups.items():
         write(out/(group+'.csv'), header, rows)
     write(out/'cost.csv',['case_id',*[s+'_'+m for m in COSTS for s in ('base','trial')]],costs)
     matched = sorted(set(ids) & left.keys() & right.keys())
     metrics = [[m,*comparison(left,right,scored,m)] for m in SCORES]
-    for title, size in [('单函数',['单函数']), ('跨函数与跨文件',['跨函数','跨文件'])]:
-        keys = [k for k in scored if tags.get(k,{}).get('修改规模') in size]
-        metrics.append([title+target,*comparison(left,right,keys,target)])
-    for label, subset in [('相同补丁',same),('不同补丁',changed)]:
+    for title, size in [('Single function',['Single function']), ('Multiple functions or files',['Multiple functions','Multiple files'])]:
+        keys = [k for k in scored if tags.get(k,{}).get('Change scope') in size]
+        metrics.append([title+' / '+target,*comparison(left,right,keys,target)])
+    for label, subset in [('Identical patches',same),('Different patches',changed)]:
         for m in ('average',target):
             metrics.append([label+' / '+m,*comparison(left,right,subset,m)])
     metrics.extend([m,*comparison(left,right,matched,m)] for m in COSTS)
-    columns = ['指标','配对数',base.name,trial.name,'变化']
+    columns = ['Metric','Pairs',base.name,trial.name,'Change']
     write(out/'metrics.csv',columns,metrics)
     good = [sum(r[k]['high_quality']=='True' for k in scored) for r in (left,right)]
     breakdown = []
     for title, keys in [
-        ('全部', scored),
-        ('单函数', [k for k in scored if tags.get(k, {}).get('修改规模') == '单函数']),
-        ('跨函数及跨文件', [k for k in scored if tags.get(k, {}).get('修改规模') in ('跨函数','跨文件')]),
-        ('相同补丁', same), ('不同补丁', changed),
+        ('All', scored),
+        ('Single function', [k for k in scored if tags.get(k, {}).get('Change scope') == 'Single function']),
+        ('Multiple functions or files', [k for k in scored if tags.get(k, {}).get('Change scope') in ('Multiple functions','Multiple files')]),
+        ('Identical patches', same), ('Different patches', changed),
     ]:
         if not keys:
             continue
@@ -159,32 +159,35 @@ def compare(base: Path, trial: Path, out: Path, selected=None):
         for field in ('average', target):
             diffs = {k: float(right[k][field])-float(left[k][field]) for k in scored}
             frozen = sum(diffs[k] for k in changed) / len(scored)
-            sensitivity.append(['全部', field, len(scored), len(same),
+            sensitivity.append(['All', field, len(scored), len(same),
                                 f'{mean(diffs.values()):+.3f}', f'{frozen:+.3f}'])
     paired_metrics = diagnostic((left[k],left[k] if k in same else right[k]) for k in scored)
     write(out/'diagnostics.csv',HEADER,[paired_metrics])
-    lines = [f'# {base.name} 与 {trial.name} 的逐例对照','',
-             f'选取 {len(ids)} 例，双方可评 {len(scored)} 例，缺失或不可评 {len(groups["unscored"])} 例。'
-             f'在可评对中，均分 ≥ {threshold:g} 的案例从 {good[0]} 例变为 {good[1]} 例。','',
+    lines = [f'# Case comparison of {base.name} and {trial.name}', '',
+             f'Selected {len(ids)} cases. Scored pairs numbered {len(scored)}. '
+             f'{len(groups["unscored"])} were missing or unscored. '
+             f'Among pairs, counts with mean ≥ {threshold:g} went from {good[0]} to {good[1]}.', '',
              table(HEADER,[paired_metrics]),'',
-             '严格达标要求五项均有分、均分至少 9 且最低项至少 8。完整性改善率仅以基线完整性低于 8 的可评对为分母，'
-             '候选达到 8 计为改善。上表相同补丁沿用基线评分，下列原始评分保留历史回执。','',
-             table(['基线','候选','案例数'], [[*pair,n] for pair,n in sorted(states.items())]),'',
-             f'核对了 {verified}/{len(matched)} 对存档输入的目标提交、崩溃报告与复现文本。'
-             '修改规模仅用于离线分层。','',
-             f'可评对中 {len(same)} 例补丁逐字节相同，其中 '
-             f'{sum(float(left[k]["average"]) != float(right[k]["average"]) for k in same)} 例评审均分仍有变化。'
-             f'{len(changed)} 例补丁字节不同，另有 {len(scored)-len(changed)-len(same)} 例未核对。'
-             '相同补丁上的分差反映评审波动。不同补丁也可能只有格式差异，分组结果仅供诊断。','',
-             table(['可评组','样本数',target+'上升','不变','下降','基线达标','候选达标'],breakdown),'',
+             'A strict pass requires all five scores, a mean ≥ 9 and minimum ≥ 8. Completeness improvement '
+             'counts candidate scores ≥ 8 among scored pairs with baseline completeness below 8. The table above '
+             'uses baseline scores for identical patches. The raw scores below preserve original receipts.', '',
+             table(['Baseline','Candidate','Cases'], [[*pair,n] for pair,n in sorted(states.items())]),'',
+             f'Checked target commits, crash reports and reproducer text in {verified}/{len(matched)} pairs. '
+             'Change scope is for offline stratification only.', '',
+             f'{len(same)} scored pairs had identical patch bytes. '
+             f'{sum(float(left[k]["average"]) != float(right[k]["average"]) for k in same)} still had different mean scores. '
+             f'{len(changed)} pairs differed and {len(scored)-len(changed)-len(same)} were unchecked. '
+             'Score changes on identical patches indicate review variation. Patches can also differ only in '
+             'formatting, so these groups are diagnostic.', '',
+             table(['Scored group','Sample size',target+' higher','Same','Lower','Baseline passes','Candidate passes'],breakdown),'',
              table(columns,metrics),'',
-             *(['## 相同补丁的评分敏感性','',
-                '保留全部原始评分。另将相同补丁的分差设为零，分母仍用该组全部可评案例。'
-                '该检验仅衡量重复评分对结果的影响。','',
-                table(['分组','指标','配对数','相同补丁','原始均差','相同补丁同分时的均差'],sensitivity),'']
+             *(['## Score sensitivity on identical patches', '',
+                'The alternative measure assigns zero change to identical patches and retains all scored pairs '
+                'in the denominator. It measures the impact of repeated scoring.', '',
+                table(['Group','Metric','Pairs','Identical patches','Raw mean change','Mean change with equal scores for identical patches'],sensitivity),'']
                if sensitivity else []),
-             '分数仅使用双方完整评分。消耗按双方有记录的案例计算。tokens 为生成用量，seconds 含评审。'
-             '修订实验的消耗只包含本轮新增工作。费用按已配置价格计算。'
-             'improved、regressed 和 unchanged 按达标状态划分，明细保留各维分差。'
-             '静态评分只衡量补丁的评审结果。']
+             'Scores require complete paired reviews. Usage requires records on both sides. Tokens cover generation. '
+             'Seconds include review. Revision costs cover only additional work at configured prices. '
+             'The improved, regressed and unchanged groups use pass status. Details retain per-dimension changes. '
+             'These are static patch reviews.']
     (out/'report.md').write_text('\n'.join(lines)+'\n',encoding='utf8')

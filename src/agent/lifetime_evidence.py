@@ -265,15 +265,38 @@ def _sockets(src, path, added, applied):
 
 def inspect(src, path, added, removed, applied, report):
     """Yield independent source witnesses only for draft actions seen here."""
+    # The host-directory helper owns a shared reference count.  Show both
+    # lifecycle sites when a draft adds a second conditional release so the
+    # reviewer can distinguish duplicate cleanup from the special
+    # never-added-host case.
+    if (path == 'drivers/scsi/hosts.c' and 'scsi_proc_hostdir_rm' in added
+            and 'scsi_proc_hostdir_rm' in removed):
+        remove = src.excerpt(path, r'void scsi_remove_host\(', after=38)
+        release = src.excerpt(path, r'static void scsi_host_dev_release\(', after=24)
+        if remove and release and 'scsi_proc_hostdir_rm' in remove:
+            yield Observation(
+                'proc_cleanup',
+                'Trace ownership of the shared procfs host-directory reference across '
+                'scsi_remove_host and scsi_host_dev_release. Is the draft adding a second '
+                'release after the normal remove path already consumed it? Keep the ordinary '
+                'remove path balanced and handle a separately allocated, never-added host '
+                'through its creation-state contract rather than a broad state guard.',
+                remove + '\n' + release)
     yield from _references(src, path, added, applied)
     yield from _devices(src, path, added, removed, applied)
     yield from _sockets(src, path, added, applied)
     if 'flush_scheduled_work(' in removed:
         for member in re.findall(r'flush_delayed_work\(&[\w>.-]+->(\w+)\)', added):
             queue = src.excerpt(path, rf'schedule_delayed_work\(&\w+->{member},', before=1, after=7)
-            callback = src.excerpt(path, rf'{member}\.work\)', after=29)
+            callback = src.excerpt(path, rf'{member}\.work\)', after=48)
             if queue and 'container_of(' in callback and re.search(r'\w+_run\(', callback):
                 evidence = [queue, callback]
+                # A nonterminal callback can invoke the same scheduling entry
+                # again.  Expose that restart edge so flush versus synchronous
+                # cancellation is an explicit part of the review.
+                restart = src.excerpt(path, r'^(?:static )?void device_run\(', after=34)
+                if restart and 'schedule_delayed_work' in restart:
+                    evidence.append(restart)
                 stop = ''
                 if 'v4l2_m2m_ioctl_streamoff' in applied and 'v4l2_m2m_job_finish(' in callback:
                     framework = 'drivers/media/v4l2-core/v4l2-mem2mem.c'
@@ -284,10 +307,15 @@ def inspect(src, path, added, removed, applied, report):
                         stop = ('Compare the framework’s per-context abort and wait with the scope '
                                 'of the delayed work. Is the current job already complete at stream '
                                 'stop? Distinguish a required completion from a requeued callback. ')
-                yield Observation('requeue',
-                                  stop + 'Can this callback start another transaction and queue itself? '
-                                  'Check whether flushing the current instance is sufficient for '
-                                  'stream shutdown before buffers are removed.', '\n'.join(evidence))
+                question = (stop + 'Can this callback start another transaction and queue itself? '
+                            'Check whether flushing the current instance is sufficient for '
+                            'stream shutdown before buffers are removed.')
+                if len(evidence) == 3:
+                    question += (' The callback invokes the scheduling entry again on its '
+                                 'nonterminal path. Distinguish waiting for the current callback '
+                                 'from synchronously cancelling future instances, and preserve '
+                                 'the completion needed by the framework.')
+                yield Observation('requeue', question, '\n'.join(evidence))
     if 'IOPOLL' in added and 'return -EINVAL' in added:
         dispatch = src.excerpt(path, r'IOPOLL\) && req->file\)', before=17, after=1)
         inline = src.excerpt(path, r'\bio_fill_cqe_aux\(target_ctx,', before=15, after=13)

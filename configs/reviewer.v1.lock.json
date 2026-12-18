@@ -1,0 +1,27 @@
+{
+  "request_profile": {
+    "request": {
+      "api_type": "responses",
+      "model": "gpt-6.1-sol",
+      "reasoning_effort": "medium",
+      "request_timeout": 300,
+      "max_retries": 2
+    },
+    "endpoint_sha256": "b82b67dd7508a26f3992d127c3c1bba9ed5efcdb2aeff84dc14fed618e74d268",
+    "prompt_sha256": "e40182be12b755894ed54b8de536660905b3ff261b32b63dc3e038a4aa25bcce",
+    "tools": [
+      "web_search"
+    ],
+    "protocol": 1
+  },
+  "response": {
+    "model": "gpt-6.1-sol",
+    "reasoning_effort": "medium",
+    "temperature": 1.0,
+    "top_p": 0.98,
+    "tool_choice": "auto",
+    "tools": [
+      "web_search"
+    ]
+  }
+}

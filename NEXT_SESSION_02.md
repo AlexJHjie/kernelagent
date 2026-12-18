@@ -1,79 +1,79 @@
-# 三小时定向修订实验
+# Three-hour targeted revision experiment
 
-在 `/home/jhj/github/kernelagent` 直接完成选样、设计、编码、实验、复核和中文报告。以本文件和新会话中的用户要求为准。`PLAN.md` 只作背景。旧任务书无需读取。你就是实验者，负责提炼经验、编写规则和逐例核查，不等外部专家。开始时记录 UTC 起始时间、停止派发时间和大约三小时截止时间。
+Complete selection, design, coding, experiments, verification and a Chinese report in `/home/jhj/github/kernelagent`. Follow this file and the user's requirements in the new session. Treat `PLAN.md` as background only. Earlier task briefs are unnecessary. As the experimenter, extract lessons, write rules and check each case yourself without waiting for outside experts. Record the UTC start time, dispatch cutoff and the roughly three-hour deadline at the beginning.
 
-## 先打靶，再画圈
+## Start with concrete failures and derive patterns from them
 
-**你是实验者，先看官方答案，再反推 Agent 缺什么能力。** 当前 279 例全部用作开发集，包括原 Validation 和 Reserve。允许围绕这些案例反复调优，优先把补丁修好。
+**As the experimenter, read the official answers first and identify the capabilities the agent lacks.** Use all 279 cases as development data, including the original Validation and Reserve sets. Tune repeatedly on these cases and prioritize actual patch quality.
 
-1. **先打靶。** 从 H0 低分、尤其是 Codex 达标而 H0 未达标的案例入手。对照官方补丁、草稿和 P0 扣分理由，找出决定分差的那一步。再遮住答案，从当时的报告、源码和草稿中找出能让 Agent 也走出这一步的线索。
-2. **再画圈。** 围绕已经找到的有效做法设计机制。缺策略，就先找到用过同一策略的早期提交，再反推该用哪些特征把它检索出来。漏了配套操作，就写一条能从源码核实的检查。若官方修复需要两步，分别找出每一步的依据，试验组合经验能否帮 Agent 同时做到。
-3. **回到原例验证。** 把促成设计的代表案例放进首批 6 例，先看原例是否提分，再看同一规则还能帮助哪些同类案例、会不会改坏已达标补丁。按净新增达标和净提分决定取舍。即使只帮助少数案例，只要收益可复现，也保留并写清适用范围。
+1. **Study specific failures.** Start with low H0 scores, especially cases where Codex passed and H0 failed. Compare the official patch, draft and P0 deductions to identify the step driving the score gap. Then hide the answer and find clues in the contemporary report, source and draft that could guide the agent to that step.
+2. **Derive mechanisms from effective practices.** When a strategy is missing, find an earlier commit using it and infer the features needed to retrieve it. For missing companion operations, write a check verifiable from source. When the official fix requires two steps, find evidence for each and test whether complementary historical examples help the agent perform both.
+3. **Validate on the original cases.** Put representative cases that inspired the design into the first batch of 6. Check whether their scores improve first, then examine which other similar cases benefit and whether previously passing patches regress. Decide based on net new passes and net score gain. Retain even narrowly useful mechanisms when gains are reproducible, documenting their scope.
 
-研究者可以看答案，修订 Agent 只能用当时可得的证据。保留失败和退步，报告中区分参与设计的样本与同类扩展样本，两者都属于开发集。独立泛化结论留给仓库外的新数据。
+The researcher may inspect answers. The revision agent may use only evidence available at the time. Retain failures and regressions. Distinguish cases that informed the design from additional similar cases in the report. Both are development data. Reserve independent generalization claims for new data outside the repository.
 
-## 本轮要回答的问题
+## Questions for this round
 
-**能不能让同一套修订机制帮助更多现有案例，同时守住上轮成果？** 优先看实际补丁的净新增严格达标数，再看完整性、均分和回归安全性。另查清楚，源码检查、单条历史经验和组合经验各自带来多少收益。
+**Can the same revision mechanism help more existing cases while preserving the gains from the previous round?** Prioritize the net increase in strict passes for actual patches, then completeness, mean score and regression safety. Separately quantify the contributions of source checks, single historical examples and combinations.
 
-本轮只做原 10 例回归和新增 30 例。后续约 8 小时的新 100 例由用户另行启动。等 279 例全部处理后，再用仓库外另 100 例做泛化研究。不要提前使用这两批数据。
+This round covers only the original 10 regression cases and 30 new cases. The user will separately launch a later phase of roughly 8 hours on 100 new cases. After all 279 cases are handled, study generalization on 100 additional cases outside the repository. Do not use either future batch early.
 
-## 先认清现状
+## Establish the current state
 
-- 先读 `README.md`、`analysis/route1/README.md`、`analysis/route1/method.md` 和 `analysis/route1/prep/README.md`。准备稿里的 12 例三组方案已由本文件的 30 例四组方案取代。
-- `experiments/batch` 是冻结的 H0。草稿就是已经生成的第一版补丁。279 例有 277 份草稿、276 例可评、139 例严格达标、105 例完整性低于 8。按 `analysis/results/h0_cases.csv` 和原始回执选样。`datasets/selection/` 的 96 例来自旧目标版本，只用于复原旧分组。
-- 原 10 例取 `analysis/route1/manifest.json` 的 `round2`。H0 和普通修订各达标 2/10，上轮最终版本 `experiments/r1_guard_c2` 达标 8/10。其余 267 份草稿上，旧检查一次都没触发，见 `analysis/route1/prep/coverage.csv`。其余案例中还有 97 例完整性低于 8。
-- 上轮代码已能围绕**同一个问题**给最多两条佐证，另可追溯接口历史。上轮 C2 是回归基准。本轮要另做真正的单条组，并尝试组合**不同而互补的修订经验**。
-- 保留已有工作区、H0 提示、原分组、P0 评审锁、缓存及上轮产物。当前 Git 初始提交不含全部工作，已有本地快照 `work/snapshots/route1-20261216/`。不要重置工作区或重启旧批次。
+- First read `README.md`, `analysis/route1/README.md`, `analysis/route1/method.md` and `analysis/route1/prep/README.md`. This file's 30-case, four-arm design replaces the preliminary 12-case, three-arm proposal.
+- `experiments/batch` is frozen H0. A draft is the previously generated first patch. Among 279 cases, 277 have drafts, 276 can be scored, 139 pass strictly and 105 have completeness below 8. Select using `analysis/results/h0_cases.csv` and raw receipts. The 96 cases in `datasets/selection/` come from older target versions and serve only to reproduce old splits.
+- Get the original 10 from `round2` in `analysis/route1/manifest.json`. H0 and plain revision each passed 2/10. Last round's final version, `experiments/r1_guard_c2`, passed 8/10. Previous checks never triggered on the other 267 drafts, as recorded in `analysis/route1/prep/coverage.csv`. Among the remaining cases, 97 still have completeness below 8.
+- Last round's code could provide up to two supporting examples for **the same problem** and trace interface history. Use the previous C2 as the regression reference. Create a true single-example arm this round and try combining **distinct, complementary revision lessons**.
+- Preserve the working tree, H0 prompt, original splits, P0 reviewer lock, cache and previous artifacts. The initial Git commit omits some work. A local snapshot exists at `work/snapshots/route1-20261216/`. Do not reset the working tree or restart old batches.
 
-## 怎么用新增 30 例
+## Selecting and using the 30 new cases
 
-1. 从原 10 例之外选有 H0 草稿、五项评分齐全的 30 例。优先**24 例未达标 + 6 例已达标**。优先低完整性、Codex 达标而 H0 未达标、可从现有源码核实的共同问题。达标样本优先选新规则实际会提出建议的，检验会不会改坏。构成不足就记录实际数量，仍凑足 30 例。
-2. 先看官方修改，再对照 H0 补丁和 P0 扣分。为每例写清草稿缺口、官方做法、当时能看见的线索、可借鉴的历史操作和不应照搬的条件。优先覆盖 3–5 类可重复使用的策略，例如同一字段的多个入口、格式上限与生产公式、条件取值与配套输出、初始化失败的分阶段回滚。按真实分布调整。多个报告共用同一官方修复时标明，尽量选不同修复。
-3. 尽量包含同时有两项可核实遗漏的案例，给组合策略真实机会。先挑 6 例做小批试跑，建议 5 个未达标、1 个已达标，至少有一个组合机会。再补其余 24 例。试跑 6 例包含在 30 例内。
-4. 首次模型调用前保存完整名单、试跑子集、分组理由及主方案。旧 10 与新 30 不能重叠。看到结果后不换样，不剔除失败。所有新例都属于开发样本。可以根据答案改进机制，不能把答案塞进生成输入。
+1. Outside the original 10, select 30 cases with an H0 draft and all five scores. Prefer **24 failures and 6 passes**. Prioritize low completeness, cases where Codex passed but H0 failed, and shared issues verifiable in existing source. For passes, prefer drafts where new rules actually suggest changes to test regression risk. If the desired mix is unavailable, document actual counts and still reach 30.
+2. Inspect the official changes first, then compare H0 patches and P0 deductions. Document each draft's gap, the official approach, clues available at the time, useful historical operations and conditions that preclude copying them. Aim for 3–5 reusable strategies, such as checking multiple entry points for one field, format limits and producer formulas, conditional values and companion outputs, or staged rollback on initialization failure. Adapt to the actual distribution. Flag reports sharing an official fix and choose distinct fixes when possible.
+3. Include cases with two independently verifiable omissions where possible so combinations have a real opportunity to help. Start with a pilot of 6 cases, preferably 5 failures and 1 pass, with at least one opportunity for combination. Then add the remaining 24. The pilot 6 count toward the 30.
+4. Before the first model call, save the complete roster, pilot subset, grouping rationale and primary design. The old 10 and new 30 must be disjoint. After seeing results, keep the sample fixed and retain failures. All new cases are development samples. Answers may inform mechanism design but must stay out of generation inputs.
 
-## 要改进的三件事
+## Three areas for improvement
 
-**一、扩大检查范围，控制误报。** 从草稿的改动动作、字段用途、调用关系、错误出口和相邻操作推断遗漏。少依赖某个文件名或常量拼写。每条规则要有应触发和不应触发的测试。用 `src/experiments/analysis/guard_coverage.py` 或扩展版回放全部可用草稿，比较原 10、新 30 和其余案例的覆盖。只做离线回放，不在全量上调用模型。区分检查命中、有历史证据、提出建议、实际应用、最终提分五个环节。
+**1. Broaden coverage while controlling false positives.** Infer omissions from draft edits, field usage, call relationships, error exits and neighboring operations. Reduce reliance on specific filenames and constant spellings. Add positive and negative tests for each rule. Replay all available drafts using `src/experiments/analysis/guard_coverage.py` or an extension. Compare coverage across the original 10, new 30 and remaining cases. Replay offline only, with no full-dataset model calls. Distinguish five stages, check triggered, historical evidence found, suggestion issued, edit actually applied and score improved.
 
-**二、提炼、筛选并组合历史经验。** 从本地 `work/cache/linux.git` 定向找早期真实改动。记录来源 SHA、版本、适用前提、修改理由、配套动作和反例。按语义和补丁指纹去重。用报告和草稿找候选，结合当前源码支持程度、历史动作匹配度、反例和冲突排序，保存取舍依据。
+**2. Extract, filter and combine historical experience.** Find genuine earlier changes in the local `work/cache/linux.git`. Record source SHA, version, preconditions, rationale, companion actions and counterexamples. Deduplicate by semantics and patch fingerprint. Retrieve candidates using reports and drafts. Rank them by current source support, matching historical actions, counterexamples and conflicts. Save the reasons for selection and rejection.
 
-借鉴 [Lingxi](https://arxiv.org/abs/2510.11838) 的经验组合思路。先选证据最强的一条，再选能补足另一项遗漏且不冲突的经验，合计最多 2–3 条。比如一条说明应检查哪些值，另一条说明同一检查还要覆盖哪些入口。相同观点的重复佐证不算互补。额外经验必须有独立源码依据。D 从 C 选中的同一条经验起步。没有可靠组合就退回单条，缺少历史支持就沿用源码判断，源码证据也不足则保留原稿。记录每条经验对应的操作、被采纳情况和退回原因。比较单条与组合的真实得分，不直接拼历史补丁。
+Adapt the experience combination approach from [Lingxi](https://arxiv.org/abs/2510.11838). Start with the strongest evidence and add compatible examples that fill other omissions, up to 2–3 in total. For example, one example may identify which values to check and another which entry points must share that check. Repeated support for the same point does not count as complementary. Each extra example needs independent source evidence. D starts with the same example chosen by C. Fall back to one example if no reliable combination exists, use source checks alone if history is unsupported and preserve the draft if source evidence is also insufficient. Record the corresponding action, adoption and fallback reason for every example. Compare actual scores for single and combined examples. Do not concatenate historical patches.
 
-**三、解决重复代码定位。** 用上轮 `ec324fb` 的原始修订请求离线回放。两个函数里旧文本相同，导致 `ambiguous context`。在 `src/agent/patching.py` 及修订上下文中支持可唯一定位的函数或上下文锚点。测试两处都改、只改一处、位置过期及歧义无法消除的情况。无法确定就整份拒绝并保留草稿，不能随便取第一处。所有实验组共用相同编辑器。
+**3. Resolve repeated-code locations.** Replay the original revision request for `ec324fb` offline. Two functions contained identical old text, producing `ambiguous context`. Support unambiguous function or context anchors in `src/agent/patching.py` and the revision context. Test editing both locations, editing just one, stale locations and unresolved ambiguity. Reject the entire edit and preserve the draft when the location is unclear. Never take the first match arbitrarily. Share the same editor across all arms.
 
-研究侧可以读官方答案。实际修订只使用任务输入、目标源码、H0 草稿、工具证据和目标提交的严格祖先。排除目标修复、同源回移、未来提交、评分、分组、按案例 ID 查答案及逐例答案提示。新增历史核实来源。生成与修订放在 `src/agent`，调度和统计放在 `src/experiments`。不运行复现程序，不做构建专项。
+Researchers may read official answers. Actual revisions may use only task inputs, target source, H0 drafts, tool evidence and strict ancestors of the target commit. Exclude the target fix, related backports, future commits, scores, group labels, answer lookups by case ID and case-specific hints. Verify the provenance of new examples. Keep generation and revision in `src/agent` and scheduling and statistics in `src/experiments`. Do not run reproducers or dedicated build experiments.
 
-## 同预算四组与回归
+## Four equal-budget arms and regression
 
-|组别|提供给修订模型的材料|
+| Arm | Material provided to the revision model |
 |---|---|
-|A|沿用普通二次修订，参考 `configs/plain_revision.toml`|
-|B|A 加程序化检查及当前源码证据，不提供历史|
-|C|B 加一条最高分且适用的历史经验|
-|D|B 加互补的历史经验组合，按上述条件回退|
+| A | Plain second-pass revision based on `configs/plain_revision.toml` |
+| B | A plus programmatic checks and current source evidence, without history |
+| C | B plus the single highest-ranked applicable historical example |
+| D | B plus complementary examples, with the fallback rules above |
 
-- 四组共享同一 H0、目标提交、模型、推理强度、源码权限、编辑器、编辑范围、上下文上限和输出上限。每例一次评估、一次修订。B/C/D 的源码证据相同。接口历史也算历史材料，C 的历史来源总数限一条。若扩展原稿外的文件编辑权限，所有组同步调整。记录实际请求、tokens、等待、耗时及缓存命中。
-- **默认 D 为主方案**，对比 B−A、C−B、D−C、D−A 及 D−H0。新 30 例计划 120 次修订。另用 D 从相同 H0 重修原 10 例，逐例和上轮最终 C2 比较，目标守住原来达标的 8 例。单列原来未达标的两例有无改善。旧 10 不混入新 30 的收益。每次改版先回放旧 10 的检查、编辑及回退测试，最终版要有真实回归结果。
-- 同一补丁复用 P0。复用修订结果须确认输入、程序、提示和配置相同。改版换新实验 ID，受影响的组统一用最终版，不能按案例选最高分。单列 D 确实组合、退回单条、仅源码、保留原稿的数量和结果。若真实组合太少，明确证据不足。
-- 从项目根目录用 `PYTHONPATH=src python -m experiments run`，显式传入新 ID、`--config`、`--inputs-from batch`、`--case` 后的完整 ID 及 `--jobs`。先校验非空、数量和唯一性，禁止省略选例参数。上轮脚本只参考格式。原 `paired_revision.py` 固定为 5/10 两组，另写或扩展统计并测试。旧版复现命令要继续可用。
+- All four arms share H0, target commit, model, reasoning effort, source permissions, editor, edit scope, context cap and output cap. Use one assessment and one revision per case. B/C/D share identical source evidence. Interface history counts as historical material. C has a total limit of one historical source. If edits beyond draft files are allowed, change permissions in all arms together. Record actual requests, tokens, waits, elapsed time and cache hits.
+- **Use D as the primary design by default.** Compare B−A, C−B, D−C, D−A and D−H0. Plan 120 revisions on the new 30 cases. Separately rerun D on the original 10 from the same H0 and compare each against last round's final C2. Aim to retain all 8 original passes. Report improvements in the 2 original failures separately. Exclude the old 10 from gains on the new 30. Before each version change, replay checks, editing and fallback tests on the original 10. The final version needs actual regression results.
+- Reuse P0 for identical patches. Reuse revision results only after confirming identical inputs, code, prompts and configuration. Give modified versions new experiment IDs and use the final version across all affected arms. Never pick the best score per case. Separately count and report D results for actual combinations, single-example fallback, source only and preserved drafts. State explicitly when too few real combinations limit the evidence.
+- Run `PYTHONPATH=src python -m experiments run` from the project root. Explicitly provide a new ID, `--config`, `--inputs-from batch`, complete IDs after `--case` and `--jobs`. Check nonempty selection, expected count and uniqueness first. Never omit case selection. Use last round's scripts only as format references. The original `paired_revision.py` assumes 5/10 cases and two arms. Add or extend and test statistics support. Keep the old reproduction commands working.
 
-## 三小时如何安排
+## Three-hour schedule
 
-|从开始计时|目标|
+| Elapsed time | Goal |
 |---|---|
-|0–25 分钟|核基线、分析答案、固定 30 例与试跑 6 例，记录预期和风险|
-|25–65 分钟|实现检查、历史组合、编辑定位、四组配置和统计，离线回放原 10 例|
-|65–90 分钟|跑 6 例四组试验，实测吞吐，定位失败，优先修最影响收益的一处|
-|90–165 分钟|固定最终版，完成旧 10 例 D 回归和新 30 例四组配对，复用未改组|
-|165–180 分钟|停止派新任务，复核补丁、评分、成本，中文交付|
+| 0–25 minutes | Verify the baseline, analyze answers, freeze the 30 cases and pilot 6, record expectations and risks. |
+| 25–65 minutes | Implement checks, combinations, edit anchors, four configurations and statistics. Replay the old 10 offline. |
+| 65–90 minutes | Pilot all four arms on 6 cases. Measure throughput, diagnose failures and prioritize the single most consequential fix. |
+| 90–165 minutes | Freeze the final version, finish D regression on the original 10 and all four paired arms on the new 30. Reuse unchanged arms. |
+| 165–180 minutes | Stop dispatching new tasks. Verify patches, scores and costs. Deliver a Chinese report. |
 
-这是时间预算，提前完成就继续下一步。可并行分析、实现和复核，实测并发和评审速度后动态调整。三小时内争取完成 120 次新例修订及 10 次回归，改版重跑另计。时间紧时优先保证原 10 回归和同例四组完整配对。到点按实际结果交付，缺失和失败照列。
+This schedule is a budget. Advance to the next step when ready. Parallelize analysis, implementation and verification as useful, adjusting concurrency and scheduling to observed throughput and review speed. Aim for 120 new revisions and 10 regressions in three hours, with extra reruns for changed versions. If time is short, prioritize regression on the original 10 and complete four-arm pairs for each case. Report actual results at the deadline, including missing results and failures.
 
-## 到点交付
+## Deliverables at the deadline
 
-- 新目录保存清单、程序与配置版本、复现命令、逐例补丁和评分索引、触发与经验采纳记录、失败及耗时。保留旧结果，保存新版本回滚点，排除凭据。
-- 五项齐全、均分至少 9、最低至少 8 才算严格达标。逐例列 H0、A/B/C/D 和可用的 Codex。报告有效配对数、严格达标新增/退步/净增、完整性跨 8 和跌破 8、均分、回归安全性。外部 Codex 沿用存档，注明口径差异。P0 是静态评审。
-- 明确回答新增 30 例多修好几个、原来 8 例保住几个、单条历史比只看源码好多少、组合比单条好多少、重复代码问题是否实际解决。分开报告模型没采纳、编辑失败和评分没提高。
-- 给下一批 100 例留下本轮 40 例清单及逐例完成状态、剩余候选与适用规则、成本估算和改进优先级。若完整性样本不足，再按根因、语义、错误处理和回归风险选题。本轮不启动下一批。
+- Save the manifest, code and configuration versions, reproduction commands, per-case patch and score indexes, trigger and adoption records, failures and timings in a new directory. Retain old results. Save a rollback point for the new version and exclude credentials.
+- A strict pass requires all five scores, a mean of at least 9 and a minimum of at least 8. List H0, A/B/C/D and available Codex results per case. Report valid pair counts, new strict passes, losses and net gains, completeness scores rising to at least 8 or falling below 8, mean score and regression safety. Use archived external Codex scores and note scoring differences. P0 is a static review.
+- State how many additional cases passed among the 30 new cases, how many of the original 8 passes were retained, how much single-example history added over source checks, how much combinations added over one example and whether repeated-code positioning was resolved in practice. Separate model non-adoption, editing failures and unchanged scores.
+- Leave the next 100-case phase the current 40-case roster with completion status by case, remaining candidates and applicable rules, cost estimates and improvement priorities. If there are too few completeness cases, select topics by root cause, semantics, error handling and regression risk. Do not start the next batch in this round.

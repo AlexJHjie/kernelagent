@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from agent import composition as c
 from agent.guard_evidence import Source, Observation
-from agent.review_checks import inspect
+from agent.review_checks import inspect, report_anchors
 
 
 class Composition(unittest.TestCase):
@@ -20,40 +20,59 @@ class Composition(unittest.TestCase):
         self.assertIn('kfree', both.witness)
         self.assertIn('nla_put_nohdr', both.witness)
 
-    def compare(self, facts, mode='combined_revision', load=True):
-        with patch.object(c, 'checks', return_value=facts), patch.object(
-                c, 'load_change', side_effect=lambda ws, x: x.action if load else None):
+    @staticmethod
+    def compare(facts, mode='combined_revision', change='+ idr_alloc_u32 handle'):
+        with patch.object(c, 'checks', return_value=facts), patch(
+                'agent.anchored_history.historical_change', return_value=change):
             return c.advise(None, 'report', 'context', 'idr_alloc_u32 handle', mode)
 
     def test_combination(self):
-        facts = [Observation('id_domain','domain','lib/f.c\n7 idr_alloc_u32'),
-                 Observation('id_protocol','protocol','lib/f.c\n12 handle')]
+        facts = [Observation('id_domain', 'domain', 'lib/f.c\n7 idr_alloc_u32'),
+                 Observation('id_protocol', 'protocol', 'lib/f.c\n12 handle')]
         (b, tb), (s, ts), (d, td) = [
             self.compare(facts, mode) for mode in ('source_revision', 'single_revision', 'combined_revision')]
-        self.assertTrue(d.startswith(s) and s.startswith(b))
         self.assertEqual(ts['selected'], td['selected'][:1])
         self.assertEqual([len(t['selected']) for t in (tb,ts,td)], [0,1,2])
         self.assertEqual(len({t['source_sha256'] for t in (tb,ts,td)}), 1)
-        self.assertEqual(self.compare(facts,load=False)[1]['strategy'], 'source')
+        self.assertEqual(self.compare(facts, change=None)[1]['strategy'], 'source')
         self.assertEqual(self.compare([])[1]['status'], 'abstain')
-        self.assertEqual(self.compare(facts[1:])[1]['strategy'], 'single')
-        for second in [Observation('id_protocol','same','lib/f.c\n7 handle'),
-                       Observation('mask_index','unrelated','lib/f.c\n12 command')]:
-            self.assertEqual(self.compare([facts[0],second])[1]['strategy'], 'single')
+        for hint in (b,s,d):
+            self.assertIn('lib/f.c\n7 idr_alloc_u32', hint)
+            self.assertNotIn('post_pattern', hint)
+        self.assertNotIn('History evidence', b)
+        self.assertEqual(d.count('History evidence'), 2)
 
-    def test_context_budget(self):
-        text = c.base_context('a\n'*9500,'short draft')
-        self.assertLessEqual(len(text),9250)
-        self.assertTrue(text.endswith('short draft'))
-        self.assertEqual(c.base_context('normal','test'),'normal')
+    def test_combination_requires_independent_sites(self):
+        facts = [Observation(role, role, 'lib/f.c\n7 idr_alloc_u32 handle')
+                 for role in ('id_domain', 'id_protocol')]
+        _, trace = self.compare(facts)
+        self.assertEqual(len(trace['selected']), 1)
+        self.assertIn('no independent source location', {x['reason'] for x in trace['ranking']})
 
-    def test_distinct_sites_share_one_check(self):
+    def test_role_requires_numbered_source(self):
+        for witness in ('lib/f.c', 'idr_alloc_u32', 'lib/f.c\nidr_alloc_u32'):
+            _, trace = self.compare([Observation('id_domain', 'domain', witness)])
+            self.assertFalse(trace['selected'])
+
+    def test_context_free_overlap_is_rejected(self):
+        for role, sample in (("worker_wait", "task break"), ("range", "match_token -EINVAL"),
+                             ("representation", "module sizeof"), ("signed_extent", "data length")):
+            facts = [Observation(role, role, 'lib/f.c\n7 ' + sample)]
+            _, trace = self.compare(facts, change='+' + sample)
+            self.assertFalse(any(t['selected'] and t['experience_id'].startswith('precedent:')
+                                 for t in trace['candidates']))
+
+    def test_full_context(self):
+        text = 'a\n'*9500
+        self.assertEqual(c.base_context(text,'draft'), text)
+
+    def test_distinct_sites_share_one_operation(self):
         one = Observation('scan', 'Compare both calls.', 'lib/x.c\n8 call()')
         two = Observation('scan', one.question, 'lib/y.c\n15 call()')
-        self.assertEqual(list(c.consolidate([one, one], 100)), [one])
-        self.assertEqual(list(c.consolidate([one, two], 18)), [one])
-        answer, = c.consolidate([one, two, two], 100)
-        self.assertEqual(answer.witness, one.witness+'\n'+two.witness)
+        answer, _ = self.compare([one, two, one, two])
+        self.assertEqual(answer.count(one.witness), 1)
+        self.assertEqual(answer.count(two.witness), 1)
+        self.assertEqual(answer.count('1. scan'), 1)
 
 
 class CheckTests(unittest.TestCase):
@@ -116,3 +135,80 @@ class CheckTests(unittest.TestCase):
                           'include/net/net_namespace.h':'int check_net(net)'})
         self.pair('hook_dispatch','ops_unregister',
                   'nft_unregister_basechain_hooks(net, table->family,\nflags &= ~F_DORMANT;', 'ops_register')
+
+    def test_report_anchors_are_source_gated(self):
+        src = Source(None)
+        src.files = {
+            'mm/mmap.c': ['unmap_region(mm);', 'if (unlock)', 'mmap_read_unlock(mm);',
+                          'validate_mm(mm);'],
+            'fs/erofs/zmap.c': ['m->clusterofs = le16_to_cpu(di->di_clusterofs);'],
+            'fs/udf/file.c': ['static ssize_t udf_file_write_iter(void)',
+                              'iinfo->i_lenAlloc = max(end, inode->i_size);',
+                              'retval = __generic_file_write_iter(iocb, from);'],
+            'net/xfrm/xfrm_user.c': ['static int validate_tmpl(int nr)', 'ut[i].mode = mode;'],
+        }
+        reports = [
+            ('mt_validate_nulls maple_tree', 'lock_validation'),
+            ('z_erofs_decompressqueue_work erofs', 'extent_domain'),
+            ('WARNING udf_setsize udf', 'write_commit'),
+            ('KASAN stack-out-of-bounds xfrm_state_find', 'range'),
+        ]
+        for report, relation in reports:
+            self.assertIn(relation, {x.relation for x in report_anchors(src, report)})
+        self.assertFalse(list(report_anchors(src, 'unrelated warning in foo.c')))
+
+    def test_lifecycle_contracts(self):
+        def relations(path, add, old, report='', others=None, delete=''):
+            src = Source(None)
+            src.files = {p: text.splitlines() for p, text in (others or {}).items()}
+            src.files[path] = old.splitlines()
+            return {f.relation for f in inspect(src, path, add, delete, old + '\n' + add, report)}
+
+        self.assertIn('async_cleanup', relations(
+            'drivers/char/hw_random/virtio-rng.c',
+            'register_buffer(vi, vi->data, size);\nwait_for_completion(&vi->have_data);',
+            'static int virtio_read(struct hwrng *rng)\nstatic void virtio_cleanup(struct hwrng *rng)\n'
+            'static void random_recv_done(struct virtqueue *vq)\n'))
+        self.assertIn('partial_init', relations(
+            'drivers/media/usb/dvb-usb/m920x.c', 'goto err;\ndvb_usb_device_exit(intf);',
+            'static int m920x_probe(struct usb_interface *intf)\n',
+            others={'drivers/media/usb/dvb-usb/dvb-usb-init.c':
+                    'static int dvb_usb_adapter_init(struct dvb_usb_device *d)\n'}))
+        self.assertIn('shared_attrbuf', relations(
+            'net/netlink/genetlink.c', 'attrbuf = family->attrbuf;\nfree(attrbuf);',
+            'genl_family_rcv_msg_attrs_parse(struct genl_family *family)\n'
+            'struct genl_start_context {\n',
+            others={'include/net/genetlink.h': 'struct genl_family {\nattrbuf;\n'}))
+        self.assertIn('metadata_inode', relations(
+            'fs/nilfs2/inode.c', 'if (nilfs_is_metadata_file_inode(inode)) return -EINVAL;',
+            'int nilfs_read_inode_common(struct inode *inode)\n'
+            'nilfs_is_metadata_file_inode(inode)\n'))
+        self.assertIn('bitset_bound', relations(
+            'net/ethtool/bitset.c', 'attr_nwords = DIV_ROUND_UP_ULL(nbits, 32);',
+            'static int ethnl_compact_sanity_checks(unsigned int nbits)\n'
+            'static const struct nla_policy bitset_policy[ETHTOOL_A_BITSET_MAX + 1] = {\n',
+            others={'net/ethtool/bitset.h': '#define MAX_BITSET 4096\n'}))
+        self.assertIn('socket_worker', relations(
+            'net/smc/af_smc.c', 'lock_sock(sk);\nsmc->clcsock->ops->getname',
+            'static int smc_getname(struct socket *sock)\n'
+            'static void smc_tcp_listen_work(struct work_struct *work)\n'))
+        self.assertIn('boot_encoding', relations(
+            'fs/ntfs3/super.c', 'return 1u << (0 - boot->sectors_per_clusters);',
+            'static u32 true_sectors_per_clst(const struct NTFS_BOOT *boot)\n'
+            'sct_per_clst = true_sectors_per_clst(boot);\n'))
+        self.assertIn('validation_scope', relations(
+            'lib/maple_tree.c', 'if (offset >= slots) return;',
+            'static void mt_validate_nulls(struct maple_tree *mt)\n',
+            report='BUG: KASAN slab out of bounds in maple_tree',
+            others={'mm/mmap.c': 'validate_mm(mm);\nvalidate_mm(mm);\n'}))
+        self.assertIn('reported_site', relations(
+            'mm/vmalloc.c', 'if (order) gfp &= ~__GFP_NOFAIL;',
+            'static struct page *vm_area_alloc_pages(void)\n',
+            report='BUG: EROFS invalid cluster offset',
+            others={'fs/erofs/zmap.c':
+                    'static int legacy_load_cluster_from_disk(struct z_erofs_maprecorder *m)\n'}))
+
+        self.assertNotIn('reported_site', relations(
+            'mm/vmalloc.c', 'if (order) gfp &= ~__GFP_NOFAIL;',
+            'static struct page *vm_area_alloc_pages(void)\n',
+            report='BUG: ordinary allocator failure'))

@@ -9,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from agent.config import model_config
+from .legacy import normalize
 from .review_cache import complete, freeze, inputs, key_for, sha
 from .runner import Files, identifier, progress, review
 
@@ -22,7 +23,7 @@ def sample(source, snapshot, seed):
         attempts = sorted(folder.glob('review-*.json'))
         if not attempts:
             continue
-        old = json.loads(attempts[-1].read_text())
+        old = normalize(json.loads(attempts[-1].read_text()))
         if not complete(old):
             continue
         case, links, patch = inputs(folder)

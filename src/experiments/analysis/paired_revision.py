@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from statistics import mean
 
+from .. import legacy
 from ..review_cache import complete
 from .compare import check_patch, status
 from .diagnostics import strict
@@ -34,11 +35,11 @@ def selections(plan):
         rerun = plan.get('rerun_' + arm, False)
         if type(rerun) is not bool or (rerun and len(names) != 2):
             raise ValueError('expected boolean rerun flag and a new ID for any full rerun')
-    for phase, ids in (('首轮', first), ('最终', all_ids)):
+    for phase, ids in (('First round', first), ('Final', all_ids)):
         for key in ids:
             def source(arm):
                 reuse = key in first and not plan.get('rerun_' + arm)
-                return plan[arm + ('1' if phase == '首轮' or reuse else '2')]
+                return plan[arm + ('1' if phase == 'First round' or reuse else '2')]
             yield phase, key, {'H0': 'batch', 'A': source('a'), 'C': source('c')}
 
 
@@ -56,7 +57,7 @@ def archive(root, name, key, draft_hash, prompt_hash):
     if data['case_id'] != key:
         raise ValueError(f'case ID mismatch in {folder}')
     attempts = [read(path) for path in sorted(folder.glob('review-*.json'))]
-    review = attempts[-1] if attempts else {}
+    review = legacy.normalize(attempts[-1]) if attempts else {}
     ref = data.get('refinement', {})
     history = ref.get('history', {})
     row = dict(experiment=name, termination=data['termination'], revision_status=ref.get('revision_status'),
@@ -110,14 +111,14 @@ def case(root, key, runs, codex, prompt_hash):
     for row in rows.values():
         if 'average' in row:
             row['strict'] = strict(row)
-            row['status'] = '严格达标' if row['strict'] else '未达标'
+            row['status'] = 'Strict pass' if row['strict'] else 'Fail'
     return rows
 
 
 def cell(row):
     if 'strict' not in row:
         return row['status']
-    return f"{row['average']:.1f} / {row['修复完整性']} / {row['回归安全性']}" + (' ✓' if row['strict'] else '')
+    return f"{row['average']:.1f} / {row['Repair completeness']} / {row['Regression safety']}" + (' ✓' if row['strict'] else '')
 
 
 def contrast(cases, left, right):
@@ -127,60 +128,62 @@ def contrast(cases, left, right):
         return head + ['—'] * 6
     up = sum(not a['strict'] and b['strict'] for a, b in pairs)
     down = sum(a['strict'] and not b['strict'] for a, b in pairs)
-    gained = sum(a['修复完整性'] < 8 <= b['修复完整性'] for a, b in pairs)
-    lost = sum(b['修复完整性'] < 8 <= a['修复完整性'] for a, b in pairs)
+    gained = sum(a['Repair completeness'] < 8 <= b['Repair completeness'] for a, b in pairs)
+    lost = sum(b['Repair completeness'] < 8 <= a['Repair completeness'] for a, b in pairs)
 
     def change(field):
         x, y = [mean(p[i][field] for p in pairs) for i in (0, 1)]
         return f'{x:.2f} → {y:.2f} ({y-x:+.2f})'
     before = sum(a['strict'] for a, b in pairs)
     return head + [f'{before} → {before+up-down}', f'{up} / {down} / {up-down:+d}', f'{gained} / {lost}',
-                   change('average'), change('修复完整性'), change('回归安全性')]
+                   change('average'), change('Repair completeness'), change('Regression safety')]
 
 
 def section(name, cases):
     lines = ['## ' + name, '']
-    if name != '第二轮新增':
-        lines += [table(['案例', *ARMS], [[key[:10], *(cell(r[a]) for a in ARMS)]
+    if name != 'Added in round 2':
+        lines += [table(['Case', *ARMS], [[key[:10], *(cell(r[a]) for a in ARMS)]
                                         for key, r in cases.items()]), '']
-    lines += [table(['对照', '可评对', '严格达标', '新增 / 退步 / 净增', '完整性过 8 / 跌破',
-                     '均分', '完整性', '回归安全性'],
+    lines += [table(['Comparison', 'Scored pairs', 'Strict pass', 'Gains / losses / net', 'Completeness crossing 8, up / down',
+                     'Mean', 'Completeness', 'Regression safety'],
                     [contrast(cases, *pair) for pair in (('H0', 'A'), ('H0', 'C'), ('A', 'C'), ('Codex', 'C'))]), '']
     triples = {k: r for k, r in cases.items() if all('strict' in r[a] for a in ARMS[:3])}
     low = {k: r for k, r in triples.items() if not r['H0']['strict']}
-    lines += [f'H0、A、C 均可评 {len(triples)} 例，其中 H0 未严格达标 {len(low)} 例。', '']
-    for label, flags in [('两组均转达标', (True, True)), ('仅 A 转达标', (True, False)), ('仅 C 转达标', (False, True))]:
+    lines += [f'H0, A and C have full scores for {len(triples)} cases. H0 failed the strict threshold in {len(low)}.', '']
+    for label, flags in [('Both improved to strict pass', (True, True)), ('Only A improved to strict pass', (True, False)), ('Only C improved to strict pass', (False, True))]:
         ids = [k[:10] for k, r in low.items() if (r['A']['strict'], r['C']['strict']) == flags]
-        lines.append(f'- {label} {len(ids)} 例' + ('（' + '、'.join(ids) + '）' if ids else ''))
+        lines.append(f'- {label} ({len(ids)})' + (' (' + ', '.join(ids) + ')' if ids else ''))
     return lines + ['']
 
 
 def report(plan, out, project=Path('.'), first_only=False):
     with (project / 'total_cases.csv').open(encoding='utf-8-sig', newline='') as stream:
         codex = {r['case_ID']: r['codex_experiment'] for r in csv.DictReader(stream)}
-    prompt_hash = read(project / 'configs/reviewer.lock.json')['request_profile']['prompt_sha256']
-    groups = {'首轮': {}, '最终': {}, '第二轮新增': {}}
+    prompt_hash = read(legacy.archived_lock(project))['request_profile']['prompt_sha256']
+    groups = {'First round': {}, 'Final': {}, 'Added in round 2': {}}
     if first_only:
-        groups = {'首轮': {}}
+        groups = {'First round': {}}
     detail = []
     for phase, key, runs in selections(plan):
-        if first_only and phase != '首轮':
+        if first_only and phase != 'First round':
             continue
         rows = case(project / 'experiments', key, runs, codex, prompt_hash)
         groups[phase][key] = rows
         if key not in plan['round1']:
-            groups['第二轮新增'][key] = rows
+            groups['Added in round 2'][key] = rows
         for arm, row in rows.items():
-            reused = (phase == '最终' and key in plan['round1'] and arm in ('A', 'C')
+            reused = (phase == 'Final' and key in plan['round1'] and arm in ('A', 'C')
                       and row['experiment'] == plan[arm.lower() + '1'])
             detail.append([phase, key, arm, reused, *(row.get(f) for f in FIELDS)])
-    lines = ['# 配对修订结果', '',
-             '每格依次为均分、修复完整性、回归安全性。✓ 表示五项完整、均分 ≥ 9 且最低分 ≥ 8。'
-             '仅纳入双方可评对，缺评不补分。完整性从低于 8 升至至少 8 计为过线。', '',
-             '同例同补丁的完整评分按 H0、A、C 顺序复用。Codex 沿用 total_cases.csv 存档，评审口径可能有差异。'
-             '定向选样和静态评审仅描述本批次。', '',
-             'cases.csv 保存实验来源、原始评分和缓存记录。seconds 为生成时间，review_seconds 为历次评审耗时之和。'
-             'reused_round1 表示最终统计使用首轮修订结果，汇总消耗时只计一次。', '']
+    lines = ['# Paired revision results', '',
+             'Each cell shows mean, completeness and regression safety. A check mark requires all five scores, '
+             'a mean ≥ 9 and minimum ≥ 8. Only scored pairs count. Completeness crosses the threshold '
+             'when it rises from below 8 to at least 8.', '',
+             'For identical patches on the same case, reuse complete scores in H0, A, C order. '
+             'Archived Codex scores in total_cases.csv may reflect different review conditions. '
+             'These results describe the selected cases under static review.', '',
+             'cases.csv lists sources, raw scores and cache records. seconds is generation time and '
+             'review_seconds sums all review attempts. A reused_round1 revision counts only once for usage.', '']
     for name, group in groups.items():
         lines.extend(section(name, group))
     out.mkdir(parents=True, exist_ok=True)

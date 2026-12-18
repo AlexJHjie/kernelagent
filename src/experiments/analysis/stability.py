@@ -7,8 +7,9 @@ from math import sqrt
 from pathlib import Path
 from statistics import mean, stdev
 
+from .. import legacy
 from ..evaluation import DIMENSIONS
-from ..review_cache import complete, effective, inputs, key_for, profile
+from ..review_cache import complete, effective, inputs, profile
 from ..stability import ROUNDS
 from .sota import pct, table, write
 
@@ -28,7 +29,7 @@ def summarize(groups, threshold):
     for field in ('average', *DIMENSIONS):
         spreads = [measures([r[field] for r in group]) for group in groups]
         sd, spans = zip(*spreads)
-        stats.append(['均分' if field=='average' else field,
+        stats.append(['Mean' if field=='average' else field,
                       f'{mean(sd):.3f}', f'{sqrt(mean(x*x for x in sd)):.3f}',
                       f'{max(sd):.3f}',f'{mean(spans):.3f}',f'{max(spans):.3f}',
                       sum(x==0 for x in spans)])
@@ -57,10 +58,10 @@ def analyze(root: Path, out: Path):
         values = []
         for n in range(1, ROUNDS+1):
             folder = root/f'round-{n}'/key
-            result = json.loads((folder/'review-000001.json').read_text())
+            result = legacy.normalize(json.loads((folder/'review-000001.json').read_text()))
             if (not result['cache_bypass'] or result['cache_hit']
                     or result['cache_key'] != item['key']
-                    or key_for(snapshot,*inputs(folder)) != item['key']
+                    or legacy.archived_key(snapshot,*inputs(folder)) != item['key']
                     or result['prompt_sha256'] != snapshot['profile']['prompt_sha256']
                     or profile(result['config'],snapshot['instructions']) != snapshot['profile']):
                 raise ValueError(f'input or cache violation: {folder}')
@@ -86,7 +87,7 @@ def analyze(root: Path, out: Path):
                         result['usage']['total'],result['seconds'],rid,result['patch_sha256'],
                         result.get('error','')])
         if len(group) != ROUNDS:
-            rows.append([key[:8],item['original'],*values,'—','—','—','不可评'])
+            rows.append([key[:8],item['original'],*values,'—','—','—','Unscored'])
             continue
         groups.append(group)
         searches.append(counts)
@@ -103,46 +104,49 @@ def analyze(root: Path, out: Path):
             near += 1
             flipped_near += flip
         rows.append([key[:8],item['original'],*values,f'{sd:.3f}',f'{span:.1f}',passes,
-                     '翻转' if flip else '一致'])
+                     'Flipped' if flip else 'Stable'])
     out.mkdir(parents=True,exist_ok=True)
-    write(out/'reviews.csv',['case_ID','历史分层','历史均分','轮次','有效','均分',*DIMENSIONS,
-          '请求数','搜索数','评审tokens','耗时秒','response_id','patch_sha256','错误'],raw)
+    write(out/'reviews.csv',['case_ID','Original stratum','Original mean','Round','Valid','Mean',*DIMENSIONS,
+          'Requests','Searches','Review tokens','Elapsed (s)','response_id','patch_sha256','Error'],raw)
     if not groups:
         raise ValueError('no complete triplets')
     stats, agree, pair_agree, pairs = summarize(groups,threshold)
-    header = ['案例前缀','历史均分','第 1 次','第 2 次','第 3 次','标准差','极差','达标次数','判定']
-    metrics = ['指标','平均标准差','合并标准差','最大标准差','平均极差','最大极差','三次同分例数']
+    header = ['Case prefix','Original mean','Run 1','Run 2','Run 3','SD','Range','Passes','Decision']
+    metrics = ['Metric','Mean SD','Pooled SD','Maximum SD','Mean range','Maximum range','All three equal']
     write(out/'cases.csv',header,rows)
     write(out/'metrics.csv',metrics,stats)
-    write(out/'within_patch.csv',['case_ID','指标','第1次','第2次','第3次','均值','样本标准差','极差'],patch_stats)
+    write(out/'within_patch.csv',['case_ID','Metric','Run 1','Run 2','Run 3','Mean','Sample SD','Range'],patch_stats)
     params = snapshot['expected']
     report = [
-        '# P0 评审稳定性实验','',
-        f'从 {manifest["source"]} 的历史完整评审中分层抽取 {len(cases)} 份补丁，'
-        f'每份重新评审 {ROUNDS} 次。有效 {valid}/{len(raw)}，完整三评 {len(groups)} 组。'
-        f'独立响应 ID 共 {len(ids)} 个。历史评分只用于分层，不进入统计。','',
-        f'以均分 ≥ {threshold:g} 判定达标。三次结论一致 {agree}/{len(groups)}'
-        f'（{pct(agree,len(groups))}），两两一致 {pair_agree}/{pairs}（{pct(pair_agree,pairs)}）。'
-        f'历史均分位于 [8.6, 9.4) 的 {near} 例中，{flipped_near} 例跨过阈值。','',
-        table(header,rows),'',
-        f'补充对照中，历史判定与本次三评多数结论不同的有 {len(historical_changes)}/{len(groups)} 例。'
-        + ('涉及 ' + '、'.join(historical_changes) + '。' if historical_changes else '')
-        + '历史评分未计入本次三评的一致率。短期重复性不能保证跨批次结果相同。','',
-        '## 各维度在同一补丁上的波动','',table(metrics,stats),'',
-        '对每份补丁的三次评分计算样本标准差（分母为 2）与极差。平均标准差取各组标准差的算术平均，'
-        '合并标准差取组内方差平均值的平方根。两两一致率统计每组三个评分对，同组评分对不独立。'
-        '缺少完整评分的组不计入上述统计。','',
-        '## 实验条件','',
-        f'- 固定模型 {params["model"]}，推理强度 {params["reasoning_effort"]}，'
-        f'回执 temperature 为 {params["temperature"]}，top_p 为 {params["top_p"]}。'
-        '每次新建会话，跳过本地评审缓存的读取和写入，保留原有网页搜索策略。',
-        f'- 按历史分段从低到高抽取 1、2、1、2、2、2 例，分界为 4、7、8.6、9、9.4。'
-        f'种子 {manifest["seed"]}，按含分组命名空间的 SHA-256 排序。每次核验补丁、提交、参考链接、提示词与参数。',
-        f'- 在 {len(searches)} 份三评完整的补丁中，{sum(len(set(x))>1 for x in searches)} 份的搜索调用次数随轮次变化。'
-        '工具调用次数相同也不能保证证据相同。',
-        '- 指标反映整套评审流程的重复性。网页内容与搜索结果没有冻结，无法单独归因于模型采样。'
-        '这是小样本分层实验，不能推断全量一致率或评分正确性。',
-        f'- 失败记录共 {sum(failures.values())} 次。详见[逐次评分](reviews.csv)和[各补丁分项波动](within_patch.csv)。',
+        '# P0 review stability','',
+        f'The stratified sample contains {len(cases)} patches with complete historical reviews from '
+        f'{manifest["source"]}. Each received {ROUNDS} fresh reviews. {valid}/{len(raw)} were valid, with '
+        f'{len(groups)} complete triplets and {len(ids)} unique response IDs. Only fresh reviews enter statistics.', '',
+        f'Passes require a mean ≥ {threshold:g}. Unanimous triplets numbered {agree}/{len(groups)} '
+        f'({pct(agree,len(groups))}). Pairwise agreement reached {pair_agree}/{pairs} ({pct(pair_agree,pairs)}). '
+        f'Among {near} cases originally in [8.6, 9.4), {flipped_near} crossed the threshold.', '',
+        table(header,rows), '',
+        f'The historical result differed from the new majority in {len(historical_changes)}/{len(groups)} cases. '
+        + ('Cases ' + ', '.join(historical_changes) + '. ' if historical_changes else '')
+        + 'Historical scores do not enter agreement rates. Short-term stability does not ensure repeatability '
+        'across batches.', '',
+        '## Variation within patches by metric', '', table(metrics,stats), '',
+        'Each triplet has a sample standard deviation (denominator 2) and a range. Mean SD averages the '
+        'triplet deviations. Pooled SD is the square root of the mean within-triplet variance. Each triplet '
+        'has three dependent pairs. Incomplete triplets are excluded.', '',
+        '## Conditions','',
+        f'- Model {params["model"]} used reasoning effort {params["reasoning_effort"]}, '
+        f'temperature {params["temperature"]} and top_p {params["top_p"]}. Each review used a fresh session, '
+        'bypassing cache reads and writes and retaining the web search policy.',
+        f'- Historical score bands split at 4, 7, 8.6, 9 and 9.4. In ascending order the counts were '
+        f'1, 2, 1, 2, 2 and 2, using seed {manifest["seed"]} and namespaced SHA-256 sorting. Each review '
+        'checked patch, commit, references, prompt and parameters.',
+        f'- Search counts varied across rounds for {sum(len(set(x))>1 for x in searches)}/{len(searches)} complete '
+        'triplets. Equal counts alone cannot establish identical evidence.',
+        '- These results measure end-to-end repeatability. Web pages and search results can change. '
+        'The small stratified sample cannot establish overall consistency or scoring accuracy.',
+        f'- There were {sum(failures.values())} failures. See [reviews](reviews.csv) and [within-patch '
+        'variation](within_patch.csv).',
     ]
     (out/'report.md').write_text('\n'.join(report)+'\n',encoding='utf-8')
 

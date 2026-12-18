@@ -24,6 +24,18 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def dispatch_deadline_reached() -> bool:
+    """Return whether this process must stop starting new model calls."""
+    value = os.environ.get("KERNELAGENT_STOP_AT", "")
+    if not value:
+        return False
+    try:
+        deadline = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) >= deadline
+
+
 def identifier(value: str) -> str:
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value):
         raise ValueError("invalid case or experiment ID")
@@ -151,6 +163,8 @@ def generate(files: Files, config: dict, name: str, prompt: str) -> None:
         result["target_commit"] = case["target_commit"]
         message = user_message(case["crash_report"], case["repro_syz"])
         draft = read_draft(config, case) if refinement.mode(mechanisms(cfg)) else None
+        if re.fullmatch(r"[0-9a-f]{40}", name) and any(name in text for text in (message, prompt, draft or "")):
+            raise ValueError("case identifier in model input")
         if draft and files.clean(draft) != draft:
             raise ValueError("draft contains sensitive data")
         model = Model(cfg, prompt, files.clean(message), files.log)
@@ -257,9 +271,28 @@ def batch(root: Path, config: dict, names: list[str], review_only: bool = False,
         folder = root/"cases"/identifier(name)
         try:
             files = Files(folder, config)
-            if not (folder/"result.json").exists():
+            existing = folder / "result.json"
+            retryable = False
+            if existing.exists() and not review_only:
+                try:
+                    saved = json.loads(existing.read_text())
+                    retryable = (not saved.get("generated") and
+                                 saved.get("termination") in {"case_error", "agent_error", "max_duration"})
+                    requested = {x for x in os.environ.get("KERNELAGENT_RETRY_CASES", "").split(",") if x}
+                    if name in requested:
+                        ref = saved.get("refinement", {})
+                        audit = ref.get("operation_audit", {})
+                        retryable = (bool(ref.get("repair_plan", {}).get("operations")) and
+                                     (not ref.get("changed") or bool(audit.get("missing")) or
+                                      bool(audit.get("unconfirmed")) or int(ref.get("tool_errors", 0)) > 0))
+                except (OSError, ValueError, TypeError):
+                    retryable = True
+            if not existing.exists() or retryable:
                 if review_only:
                     raise ValueError("no completed case")
+                if dispatch_deadline_reached():
+                    progress("stop_at reached, no new model call dispatched")
+                    continue
                 folder.mkdir(parents=True, exist_ok=True)
                 if (folder/"trajectory.jsonl").exists():
                     folder.rename(root/("interrupted-" + name + "-" + str(time.time_ns())))
@@ -268,6 +301,9 @@ def batch(root: Path, config: dict, names: list[str], review_only: bool = False,
             elif not review_only:
                 progress("Skipping generation (existing result)")
             if review_only or not any(folder.glob("review-*.json")):
+                if dispatch_deadline_reached():
+                    progress("stop_at reached, no new reviewer call dispatched")
+                    continue
                 review(files, config, fresh=config.get("_fresh", False))
             else:
                 progress("Skipping review (existing review)")

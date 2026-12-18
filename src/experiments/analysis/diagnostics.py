@@ -1,7 +1,7 @@
 """Primary and paired secondary endpoints for complete five-score rows."""
 from .sota import METRICS
 
-FIELD = '修复完整性'
+FIELD = 'Repair completeness'
 
 
 def strict(row):
@@ -10,7 +10,7 @@ def strict(row):
 
 
 def rate(n,d):
-    return f'{n}/{d} ({n/d:.2%})' if d else '不适用'
+    return f'{n}/{d} ({n/d:.2%})' if d else 'N/A'
 
 
 def diagnostic(pairs):
@@ -23,4 +23,4 @@ def diagnostic(pairs):
             rate(improved,len(low)),dropped]
 
 
-HEADER = ['可评对','基线严格达标率','候选严格达标率','完整性改善率','完整性跌破 8 的例数']
+HEADER = ['Scored pairs','Baseline strict pass rate','Candidate strict pass rate','Completeness improvement rate','Completeness dropped below 8']

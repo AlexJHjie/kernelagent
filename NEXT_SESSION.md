@@ -1,106 +1,471 @@
-# 7.5 小时定向修订实验
+# Nine-hour targeted revision and experience library redesign
 
-在 `/home/jhj/github/kernelagent` 自主完成分析、设计、实现、实验、复核和中文交付。以新会话用户要求和本文件为准。`PLAN.md` 仅作背景。旧任务书已归档，不沿用旧的选例数、时间或分组安排。
+Work from the project root. Redesign the experience library, upgrade source checks, adjust the architecture, run the 100-case experiment and fixed regression, and deliver a report in Chinese.
 
-**新增 100 例，旧 40 例单独回归。** 重点提高新 100 例的严格达标数，继续攻克上轮余下的 6 例，保护已达标的 34 例。**研究重点是从算法角度提升源码检查、历史经验提取和历史经验的准确使用。** 优先改进本地程序判断，把必要证据在评估前一次给足。保持一次评估、一次修订，不增加模型追问。开始时记下 UTC 起点、第 420 分钟停止派发时间和第 450 分钟交付时间。
+This phase has a nine-hour limit. Record the UTC start, dispatch cutoff and expected delivery time at the outset. At the deadline, immediately stop dispatching new model calls, save completed results and report the actual outcome.
 
-## 先打靶，再画圈
+Use `PLAN.md` only as background. Do not read or print `.env`. Keep credentials out of code, logs, snapshots and reports.
 
-**你是实验者，先看官方答案，再反推 Agent 缺什么能力。** 当前 279 例全部用作开发集，包括原 Validation 和 Reserve。允许围绕这些案例反复调优，优先把补丁修好。
+This project studies the static quality of existing draft patches for Linux crashes. Cybersecurity is outside the project scope.
 
-1. **先打靶。** 从 H0 低分、尤其是 Codex 达标而 H0 未达标的案例入手。对照官方补丁、草稿和 P0 扣分理由，找出决定分差的那一步。再遮住答案，从当时的报告、源码和草稿中找出能让 Agent 也走出这一步的线索。
-2. **再画圈。** 围绕已经找到的有效做法设计机制。缺策略，就先找到用过同一策略的早期提交，再反推该用哪些特征把它检索出来。漏了配套操作，就写一条能从源码核实的检查。若官方修复需要两步，分别找出每一步的依据，试验组合经验能否帮 Agent 同时做到。
-3. **回到原例验证。** 从新增 100 例中选 20 例试跑，优先纳入促成规则设计的代表案例。先看原例是否提分，再看同一规则能否帮助其余 80 例中的同类案例，同时用旧 34 例检查会不会改坏已达标补丁。按净新增达标和净提分决定取舍。即使只帮助少数案例，只要收益可复现，也保留并写清适用范围。
+## Overall goal
 
-研究者可以看答案，修订 Agent 只能用当时可得的证据。保留失败和退步，报告中区分参与设计的样本与同类扩展样本，两者都属于开发集。独立泛化结论留给仓库外的新数据。
+Expand the current 60 cases to 100 by adding 40 and retaining all 60. Aim for real improvements over H0 on the vast majority of the 100 while preserving quality on the fixed regression set of 10 earlier cases.
 
-## 从哪里开始
+If overall gains fall short, investigate each case. For every case without improvement, compare H0, the official answer, source evidence, retrieved examples, the program's plan and the final patch. Identify the blocking stage, adjust the rules, database or architecture and rerun representative cases.
 
-1. 阅读 [项目说明](README.md)、[上轮结论](analysis/route1/exp30/README.md)、[实际采纳和对照](analysis/route1/exp30/final/mechanisms.md)、[复核说明](analysis/route1/exp30/reproduce.md)和[本轮准备记录](analysis/route1/prep100/README.md)。从本地 H7.2 版本和既有实验存档出发，开始时核对实际版本与工作区差异。保留冻结的 H0、P0 锁、历史版本、原分组、缓存和旧结果。勿重置工作区、重启旧批次或输出凭据。
-2. 从项目根目录运行 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -m experiments.analysis.prepare100` 核验[全量清单](analysis/route1/prep100/inventory.csv)和[分组 ID](analysis/route1/prep100/cohorts.json)。`experiments/batch` 是共同 H0。上轮 D 基准见 [cases.csv](analysis/route1/exp30/final/cases.csv)，原 10 例取 `r1_e30_d5`，后 30 例取 `r1_e30_d4`。40 例合计达标 34 例。新一轮始终从 H0 重修，和上轮 D 逐例比较。
-3. 在 `analysis/route1/exp100/` 新建本轮目录。第一次调用修订模型前，锁定 `new100`、`regression40`、首批 20 例（`pilot20`）、分层、选例理由、主方案、预算、版本和实验 ID。新旧不能重叠。试跑沿用上轮 20% 的比例，从 `low75` 选 15 例、从 `other25` 选 5 例，覆盖典型问题、源码可验证的线索和历史互补机会。旧 6 例另做针对性验证，不占这 20 个名额。完成后不按结果换样、剔除失败或挑最高分。
-4. 当前 279 例有 277 份草稿、276 例可评、139 例严格达标。新 100 均为 H0 未达标，分两层报告。其余 139 例只做离线覆盖回放。本轮不启动仓库外样本或泛化研究。只围绕已有报告和归档修复做静态补丁评估，不运行复现程序或做构建专项。
+Extensive overfitting to the existing 279 cases is allowed in this phase. Defer generalization claims until the phase is complete.
 
-## 提升哪些案例
+## Core principles
 
-|分组|现状|工作重点|
-|---|---|---|
-|新 75 例 `low75`|全部剩余完整性低于 8 的可评草稿|逐例找遗漏的必要操作，也要纠正修复方向错误、行为不一致等问题。|
-|新 25 例 `other25`|2 例有其他项低于 8，23 例五项都至少 8 但均分不足 9|照样对照官方修改、H0 和扣分原因，定位影响行为的具体差距。检查根因、语义、回归风险、并发和资源处理等。证据不足时保留，避免为凑分扩大补丁。|
-|旧 6 例 `focus6`|5 例模型保留，1 例已改并提分|先用上轮实际轨迹定位原因，提炼可复用规则，逐例对比 H0、上轮 D、本轮 D。|
-|旧 34 例 `protect34`|原 10 例和后 30 例中已达标的 24 例|检查是否被误改、均分下降或失去严格达标。以守住全部 34 例为目标。|
+Keep generation and revision in `src/agent` and scheduling and statistics in `src/experiments`. Do not run reproducers or dedicated build experiments.
 
-为每例留下研究记录，涵盖草稿差距、官方做法、扣分理由、当时可见的线索、可复用操作、反例、实际采纳和遗留问题。先按共同问题归类，再逐例核对。区分参与设计与同类扩展。新例 `316ecfd` 和旧例 `75fe6df` 共用官方修复，单列其影响。
+### Start with concrete failures and derive patterns from them
 
-### 用旧 6 例改进程序
+On the research side, inspect official answers first. Work backward to identify the atomic operations, source clues and repair strategies the agent lacks, then turn the reusable parts into rules and historical examples.
 
-下表是研究者的待验证假设。先看[原分析](analysis/route1/exp30/selection.md)和实际修订记录。将有效经验转为按源码特征触发的规则，配正反测试，再检查对新 100 例和旧 34 例的影响。禁止把表中结论逐例交给模型。
+1. **Study concrete failures.** Prioritize low H0 scores, cases where the official patch clearly fills a gap in H0, the six cases from the previous round and cases without a strict H0 pass among the 60 added earlier.
+2. **Derive patterns.** Use operations confirmed effective to design source checks, representations of experience, retrieval methods, relationships for combining operations and completion checks.
+3. **Return to the original cases.** Validate first on cases that informed the design, then extend to similar cases. Record gains, false positives and limits of applicability.
 
-|旧案例|上轮 D 均分|本地程序优先核实什么|
-|---|---:|---|
-|`4649ea6`|8.8|入口检查和构造时的前提是否各有独立用途。缺少理由时避免重复检查。|
-|`738a1a0`|8.8|完整性已到 9。核对修改范围、共同条件及正常路径，保留有效改动，缩小不必要的行为变化。|
-|`b5b251b`|6.6|按版本和操作整理允许取值及例外，区分能表示的值和实际允许的值。|
-|`848057f`|6.4|按创建成功、失败退出、正常移除和最终释放列出各阶段职责，确认谁负责清理。|
-|`a8afc55`|5.6|核实停止、再次排队、完成通知及不同实例的关系，列出支持依据和潜在影响。|
-|`7a56fd9`|5.2|对照全部相关入口的状态转换、重复调用和失败恢复，确认每一步的前提。|
+Researchers may use official answers, P0 results and historical material to improve the rules and library. The actual revision model may see only task inputs, source at the target version, the H0 draft, program-generated evidence and history from strict ancestors of the target commit. Exclude target patches, scores, group labels, case IDs and case-specific answer hints from actual revision inputs.
 
-## 算法研究重点
+### Unified revision
 
-从已归档的修复中找出反复出现的判断难点。三个方向都要说明现有方法错在哪里，设计并实现可复用的算法改动，写明输入、判断步骤、输出、失败条件与计算开销。先用同一批材料离线比较改动前后，再用四组真实补丁验证。避免只扩充逐例规则、历史条数或提示词。
+Complete all source checks and historical analysis first. Have the program assemble a single repair plan for the model to execute in one pass.
 
-|方向|优先研究的算法问题|如何判断改进有效|
-|---|---|---|
-|源码检查|把草稿改动归纳为操作，沿调用、条件和数据依赖寻找相关位置。对照已完成的操作、缺失的操作和有意例外，筛选最能支撑判断的源码行。|按人工复核的必要操作统计检出、漏报和误报。分别报告正确建议占全部建议的比例、检出项占已标注必要项的比例。|
-|历史经验提取|从历史修改前后自动提取前提、动作和配套步骤，归一化不同命名和写法，按操作与依赖关系聚类去重。用反例检验适用边界，保留每项经验到原始变更的对应关系。|对照原始历史逐项核实提取是否忠实、前提是否齐全、是否误合并或漏掉配套动作。分开统计自动提取、人工修正和最终入库。|
-|历史经验准确使用|先按操作检索，再用目标源码验证适用条件。排除存在明确冲突的候选，按证据强度和操作匹配度排序。选择第二条时计算它能新增覆盖哪些未解决的操作，证据不足就退回。|分开统计候选中有合适经验、首条选对、补丁正确落实、误用和合理放弃。逐例核查组合的新增操作及其对达标和退步的影响。|
+The current code already completes source checks and historical analysis in `refinement.prepare()` before entering `feedback.revise()` once.
 
-记录各项指标的核查范围、分子和分母。用同一份人工标注对比算法版本，标注只供离线分析。时间紧时优先复核试跑 20 例、上轮待改进 6 例和出现退步的案例。四组结果用于评价整体修订效果，单个算法的贡献需有同材料对照支撑。
+Remove the following existing or potentially misleading steps in the next version.
 
-## 实现与回退
+- Model self-assessment
+- The dedicated revision protocol in `feedback.py`
+- Any intermediate revision between source checking and historical analysis
+- Any intermediate review between source checking and historical analysis
+- Automatic fallback to H0 solely for lack of source evidence or historical examples
+- The project's fixed context character cap
 
-**一、把专家判断写进本地程序。** 每条规则说清草稿改了什么、还需核实哪个条件、去哪里找依据、什么情况下不适用、修改后怎么核对。例如多个调用者反复转换同一种错误时，检查公共函数、其他调用者和有意保留的例外，判断是否适合统一处理。先检查现有源码，再给模型简短的操作建议、相关行、理由和必须保留的行为。已有规则入口见 `src/agent/composition.py`、`review_checks.py`、`lifetime_evidence.py` 和 `locking_evidence.py`。优先做能帮助多例的判断，每条规则增加应触发和不应触发的测试。
+After source checks and historical analysis, produce just one unified plan and perform one model revision. Never split the plan into sequential revision stages.
 
-**二、让历史经验库和源码检查相互配合。** 从 [55 条已有经验](analysis/route1/exp30/final/lessons.csv)和 `src/agent/precedents.py`、`repair_lessons.py` 出发。源码规则负责发现哪里需要核对，经验库补充如何选择做法、何时不该照搬以及需要哪些配套操作。重点复盘 [7c512c7](analysis/route1/exp30/editor/branches.md) 中 B 未达标、C/D 达标的差别，提炼可复用的条件范围检查。将能够稳定核实的经验转入本地规则，记录来源和生效版本，统计时区分已固化的知识和运行时新增的历史材料。
+The model edits source directly in the current H0 working tree with `apply_patch`. Keep the path, symbolic link and patch safety checks in `Workspace.apply_patch`. Return tool errors to the model so it can correct them. Export the final patch as a Git diff of the working tree.
 
-- 建立按问题、操作和适用条件检索的结构化经验库。每条记录包含真实来源 SHA、版本、理由、前提、配套动作、反例、冲突和验证情况。用本地 `work/cache/linux.git` 核实来源，按同源、语义和补丁指纹去重。按报告、草稿动作找候选，用当前源码支持程度、操作匹配度、反例和冲突排序。保存每条选入和淘汰理由，逐例核实贡献。数量不作为成效。
-- 延续 [Lingxi](https://arxiv.org/abs/2510.11838) 的组合思路。D 沿用 C 的首条，第二条须补足不同的操作，各有独立源码依据，彼此兼容且在预算内。重复观点合并。优先研究第二条能解决首条仍留有的实际疑问的案例。分别记录首条和第二条在补丁中的落实情况、原稿已满足、等效做法、未采纳。不得直接拼接历史补丁。
+An optional final read-only audit may record which planned atomic operations appear in the final source. It must never trigger another model call, block a patch or convert the result into a fallback to H0.
 
-**三、在本地一次核实必要证据，优化保守回退。** 用旧轨迹总结模型偏向保留的原因。把对其他调用者、状态、作用范围及反例的核查放在评估前。程序给出建议和依据，让模型集中实现最小修改。不给模型追加查证、辩论、反复修订或按分数重试的机会。D 无可靠互补就用单条，单条也不足就用当前源码。B/C/D 源码支持不足或关键冲突无法消除时保留 H0。区分缺证据、模型主动保留、编辑失败、修改后未提分和真实退步。
+### Number of historical examples
 
-四组共用本地编辑检查。保留重复代码的唯一定位、歧义拒绝、位置过期、整份回退等测试。补充改动后的条件范围、原有正常路径等可确定的检查。只在有明确违反条件的证据时拒绝，记录原因并核对恢复结果。P0 评分只用于评测。核查 `ec324fb` 和上轮编辑失败的 `6408a8b`，避免把定位或格式问题误算作经验收益。
+Do not cap the total number of combined examples.
 
-研究侧与修订侧分离。修订只用任务输入、当前目标源码、H0、工具证据和目标提交的严格祖先。排除目标修复、同源回移、未来提交、官方答案、评分、分组、按 ID 查答案或特制提示。新增历史和原有经验对新目标重新检查来源及祖先关系。规则与修订放 `src/agent`，调度、清单、复核和统计放 `src/experiments`。
+Include all complementary, applicable examples selected by the program. Merge evidence for the same operation, exclude mutually conflicting examples from the same plan and put dependencies in topological order.
 
-## 四组同预算与独立回归
+## Data scope and baseline
 
-|组别|给修订模型的材料|
+### Building the historical experience database
+
+Exclude strict H0 passes from the 279 cases. Work backward from the remaining cases' official answers, H0 drafts and source offline.
+
+Keep database construction separate from model experiments. Use official answers offline to extract atomic operations and repair strategies. Never inject a target answer into actual revision inputs.
+
+### Scope of the 100-case experiment
+
+Create `exp100.ids` containing the 60 existing cases and 40 new cases. Retain the existing 60 exactly as they are. Do not replace cases based on results.
+
+Choose the additional 40 from the 279, excluding the existing 60, original 10 and 30 added in the previous round. Prioritize cases without a strict H0 pass where P0 clearly identifies issues in completeness, root cause, semantics, regression safety or concurrency and resource safety. Maintain stratified coverage across problem types and source structures. Do not change the roster in response to interim results after it is frozen.
+
+Cases among the 100 with a strict H0 pass form the protected set. Exclude them from active tuning and model improvement experiments. Keep static protection records only and report them separately.
+
+Prioritize these groups for active improvement.
+
+- Cases without a strict H0 pass among the existing 60
+- Cases without a strict H0 pass among the new 40
+- The six outstanding cases from the previous round
+
+Keep the original 10 as a fixed regression set. Retain all 10 for regression, including any strict H0 passes.
+
+A strict pass requires all five scores, a mean of at least 9 and a minimum of at least 8. Prioritize strict pass count, completeness, mean score, regression safety, then concurrency and resource safety.
+
+## Part one. Atomic operations and historical experience database
+
+### 1. Freeze inputs and offline materials
+
+At the start of a new session, perform these steps in order.
+
+1. Read `analysis/route1/exp60/prep/preflight.md` and the previous round's conclusions.
+2. Check the working tree, code version, existing experiment snapshots and 100-case roster.
+3. Review H0, official answers, P0 results and historical sources for the original 10, previous six and existing 60.
+4. Inspect the local Linux history repository. Every historical commit used at runtime must be a strict ancestor of the target commit.
+5. Record the UTC start, database version and experiment version.
+
+### 2. Decompose official answers into atomic operations
+
+For each case eligible for experience extraction, complete these steps.
+
+1. Compare the actual differences between H0 and the official patch.
+2. Separate independent gaps by file, function, call path, field, error exit, resource lifetime and synchronization operation.
+3. For each operation, record the root cause it fixes, triggering conditions, affected roles, applicable paths and companion actions.
+4. Locate supporting evidence observable in the target version's source.
+5. Find similar historical changes among strict ancestors of the target commit.
+6. Record historical commit, version, rationale, preconditions, exceptions and validation method.
+7. Mark ordering, complementarity and conflicts between operations within the same official patch.
+8. Record operations H0 already covers to avoid assigning them to the model again.
+
+Extract experience around specific operations. Storing only entire patches, filenames or coarse problem categories is insufficient.
+
+### 3. Experience record format
+
+Store at least the following fields per example.
+
+```
+experience_id
+abstraction_level
+problem_pattern
+root_cause
+source_signals
+affected_roles
+operation_set
+preconditions
+exceptions
+validation
+required_before
+compatible_operations
+conflicting_operations
+evidence_lines
+historical_commit
+historical_version
+action
+rationale
+provenance
+```
+
+Enable only two levels at present.
+
+- L1 stores concrete Linux fixes, including files, functions, operations, source evidence and historical commits.
+- L2 stores repair strategies in a Linux context. Abstract specific symbols into roles such as resources, callers, error exits, bounds or synchronization.
+
+Leave cross-project L3 patterns disabled for now.
+
+### 4. Common operations for source rules
+
+There is one shared source checker. Derive atomic operation rules from recurring, semantically stable patterns in multiple official answers.
+
+The default frequency threshold is at least 2 occurrences among cases without a strict H0 pass. Operations meeting the threshold must also meet all conditions below.
+
+- The operations have substantially the same meaning.
+- A stable source-checking predicate can be defined.
+- Preconditions and exceptions can be expressed.
+- Official fixes show no obvious conflicts.
+
+Keep operations seen only once in the historical library. Also keep operations that reach the frequency threshold but lack stable semantics in the library.
+
+Use this common output format for source rules.
+
+```
+source_fact
+applicable_operations
+missing_operations_in_h0
+repair_strategy
+exceptions
+read_only_postcheck
+evidence_lines
+```
+
+At runtime, provide positive suggestions only for applicable operations missing from H0. Keep negative instructions to omit an operation out of model inputs. Implement exclusions internally to prevent false positives. Historical examples may add operations beyond those common to the source rules.
+
+### 5. Relationships between examples
+
+Build three machine-readable graphs.
+
+```
+dependency_graph
+compatibility_graph
+conflict_graph
+```
+
+Create dependencies only when supported by official answers, historical commits, source control flow or explicit companion actions. Sharing a file, terminology or co-occurrence alone is insufficient to establish a dependency.
+
+Merge evidence when multiple examples describe the same operation. Include every distinct operation that meets current source conditions, remains uncovered by H0, has no conflict and can be ordered by dependency. Do not impose a count limit.
+
+### 6. Retrieving historical experience
+
+First decompose the target input into atomic problems and candidate atomic operations.
+
+Use these signals for retrieval.
+
+- Problems and error signals in the report
+- Actual H0 operations
+- Source facts and locations
+- Current functions, callers, fields and resource roles
+- Preconditions and exceptions
+
+Use source facts to raise applicability scores. Continue to retrieve historical examples even when no source check triggers.
+
+For each candidate, the program must save the following information.
+
+- Why it became a candidate
+- Whether its preconditions hold
+- Reasons for exclusion
+- Reasons for selection
+- Relationships to other examples
+- Whether it entered the final repair plan
+
+Draw on Lingxi for procedural knowledge, retrieval, multi-perspective analysis and synthesis. Draw on RETRACE for atomic problems, bidirectional historical attribution, hierarchical experience, dependent problems and per-problem handling.
+
+## Part two. Source changes, architecture and modules
+
+### 1. New unified workflow
+
+```
+H0 working tree and task report
+  ↓
+Check source rules and generate facts and positive repair suggestions
+  ↓
+Parse H0 operations and decompose the case into atomic problems
+  ↓
+Retrieve historical examples
+  ↓
+Check applicability, duplicates, conflicts and dependencies programmatically
+  ↓
+Select and order all complementary examples programmatically
+  ↓
+Combine source strategies and historical experience into one repair plan
+  ↓
+Let the model call apply_patch directly
+  ↓
+Let the model correct tool errors
+  ↓
+Export the final Git diff after finish
+  ↓
+Perform the read-only audit and submit to P0
+```
+
+### 2. Legacy mechanisms to remove
+
+In `src/agent/feedback.py`, remove model assessment and the dedicated revision protocol. Never suppress a nonempty edit because `history.status=abstain`.
+
+In `src/agent/refinement.py`, remove the custom `CONTEXT_LIMIT=18000` and the logic that converts insufficient context to KEEP. Do not impose a new fixed character budget. For long contexts, organize content by priority and retry service errors. Do not interpret a length problem as lack of source evidence.
+
+In `src/agent/composition.py`, remove the automatic KEEP path when no source facts are available. Remove the limit on historical examples and convert the module to a unified plan generator.
+
+Update `src/agent/patching.py` and workspace call sites while preserving the Workspace safety checks. Return patch tool errors to the model for correction. Do not add a second patch parser for revision.
+
+### 3. Modules to add or refactor
+
+You may add the following modules as appropriate to the existing structure.
+
+```
+src/agent/experience_schema.py
+src/agent/experience_db.py
+src/agent/experience_retrieval.py
+src/agent/operation_graph.py
+src/agent/repair_plan.py
+src/agent/operation_audit.py
+```
+
+| Module | Responsibility |
 |---|---|
-|A 普通修订|共同 H0、基础上下文与相同编辑器|
-|B 源码检查|A 加程序检查、当前源码依据和保守回退，无运行时历史材料|
-|C 单条历史|B 加最高分且适用的一条历史，接口追溯也计入上限|
-|D 组合历史，主方案|C 加能补足另一项操作的第二条历史，按证据回退|
+| experience_schema | Define L1, L2, provenance, conditions, exceptions and operation fields |
+| experience_db | Load, deduplicate and validate the library |
+| experience_retrieval | Retrieve candidate examples by atomic problem |
+| operation_graph | Maintain dependencies, complementarity and conflicts |
+| repair_plan | Merge source suggestions and historical examples into a unified, ordered plan |
+| operation_audit | Check the final source for planned operations without modifying it |
 
-- 争取完成 **100 × 4 + 40 = 440 次正式修订**。新 100 例做 A/B/C/D，旧 40 例从同一 H0 运行最终 D。试跑及开发重跑另外记账，完全相同且可验证的正式结果仅计一次。全组共享目标提交、模型、推理强度、文件权限、编辑器、修改范围、上下文与输出上限。B/C/D 当前源码证据逐例一致，C 与 D 首条历史相同。沿用每例一次评估和一次修订，不追加模型轮次。记录实际输入长度、调用、tokens、等待、耗时、重试和缓存。
-- 上轮新 30 例 A/B/C/D 分别达标 6/22/23/24。实际追加单条历史的 24 例有一得一失，整体多出的 1 例来自输入相同的生成波动。实际组合的 14 例中 D 比 C 多 1 例，恰逢 C 编辑失败，B 也修好了。要看 B 失败而 C 或 D 确实靠新增操作成功的例子，也要查反向退步。单列实际追加历史、输入完全相同、编辑失败及组合退回单条、仅源码、程序保留的情况。若无法区分生成波动，明确证据不足。
-- 用上轮 `configs/e30_*.toml`、`dispatch_exp30.py`、`four_way.py`、`audit_exp30.py`、`exp30_coverage.py` 等作参考。旧脚本限定旧样本，另写或参数化并测试，保持旧命令可复核。不得将 `cohorts.json` 直接交给旧调度器。每次从项目根目录用 `PYTHONPATH=src python -m experiments run`，显式传入新实验 ID、`--config`、`--inputs-from batch`、`--case` 后的完整 ID 及 `--jobs`。先检查非空、唯一、组别、数量和不重叠。禁止省略选例参数。先打印并检查命令。
-- 每次定版前离线回放旧 40 例和全量草稿，留存新旧规则触发、检索、建议、实际改动和提分的分层统计。检查唯一定位、误改、回退和已达标样本。先冻结程序、提示和配置再运行，改版用独立 ID 和目录，避免改写运行中版本。共用模块变化时所有受影响组统一重跑。只在程序路径、材料、提示、配置和目标一致且有记录时复用修订。相同补丁按现有评审锁和缓存键复用 P0。
-- H0 新 100 例均未达标，无法据此衡量已达标退步。除旧 34 例外，可离线观察剩余已达标草稿上规则是否误触发，未实测的不能计为保护成功。最终 D 在旧 40 例的结果必须与新 100 例分开。
+### 4. Unified repair plan
 
-## 7.5 小时如何安排
+Every operation in the plan must include the following fields.
 
-|从开始计时|工作与检查点|
+```
+operation_id
+reason
+source_evidence
+history_evidence
+preconditions
+exceptions
+required_before
+implementation_guidance
+read_only_postcheck
+```
+
+The model receives the complete plan and edits source directly. The program handles example selection and combination. The model must not drop complementary operations that the program has confirmed.
+
+### 5. Source facts, exceptions and final audit
+
+Source facts describe actual control flow, data flow, ownership, bounds or call relationships in the current code.
+
+Exceptions identify paths where a general strategy is inapplicable, such as borrowing a resource, transferring ownership or relying on centralized cleanup for release. Use exceptions to narrow scope without blocking revision of the entire case.
+
+Use the final audit only for statistics and identifying omissions by the model.
+
+- Mark an operation implemented if the audit confirms it.
+- Mark it missing if the audit proves its absence.
+- Mark it unconfirmed when the evidence is inconclusive.
+
+The final audit cannot trigger intermediate revisions, revert automatically to H0 or replace P0.
+
+## Part three. Experiment design
+
+### 1. Arms
+
+Remove model self-assessment in all arms. Use the same model, revision count and context organization. Do not impose a project-level fixed context character budget.
+
+| Arm | Material supplied to the model |
 |---|---|
-|0–45 分钟|核数据、锁名单，分工分析官方答案、旧 6 例和高频问题，确定首批 20 例（15 + 5）。|
-|45–125 分钟|并行提炼规则和历史经验、实现回退与统计，覆盖正反测试。继续逐例核对新样本，离线回放旧 40 例和全量草稿。|
-|125–185 分钟|新 20 例分批完成四组试跑（80 次修订），旧 6 例另用 D 验证。实测并发、超长输入、缓存、失败率和评审吞吐，及时修正最影响质量的问题。|
-|185–420 分钟|冻结正式版，尽早启动旧 40 例 D 及新 100 例四组。分批并行、边跑边核对。若改版，预留受影响组完整重跑时间。|
-|420–450 分钟|停止派发新任务，收尾、核对补丁与评分、核算成本、保存回滚点、中文交付。|
+| A | Standard task report, target source and H0 for direct revision |
+| B | A plus source facts and positive repair strategies derived from source |
+| C | B plus the program's first-choice historical example for each atomic problem |
+| D | B plus all complementary historical examples confirmed by the program, assembled into one plan in dependency order |
 
-这是预算。提前完成就继续下一步。按试跑吞吐反推最晚开跑时间，必要时提前冻结。时间紧先保旧 40 例和新 100 例 D，再补同例 B、C、A。实际缺失、失败、有效配对数和未完成原因逐项列出，不用非正式结果补空位。
+C serves only as a single-example control. D has no global limit on historical examples.
 
-## 到点交付
+Use same-case pairs across A, B, C and D for the 100-case experiment. Protect strict H0 passes without active improvement calls and report protection outcomes separately.
 
-1. 在新目录保存中文摘要、名单、版本、配置、复现命令、逐例补丁与评分索引、经验来源与取舍、采纳记录、回退、失败及成本。保留旧版，另存可验证的回滚点，排除凭据。不要改写本轮基线或自动开始下一批。
-2. 严格达标要求五项齐全、均分至少 9、每项至少 8。逐例列 H0、A/B/C/D、可用 Codex，注明外部口径差异。对比 B−A、C−B、D−C、D−A、D−H0，报告配对数、达标新增/退步/净增、五项和均分变化、各项跨 8 和跌破 8。分列 75 与 25 两层，区分模型保留、程序回退、编辑失败、改了未提分、评分不足。P0 仅为静态评审。
-3. 简明回答新 100 例多达标多少、旧 6 例改善多少、原 34 例保住多少、三个方向各改了什么算法、同材料对照有何变化、历史经验带来了哪些额外帮助或负面影响、成本如何。给出后续优先级和剩余 139 例状态。无结果时如实报告，不外推到独立数据。
+Run D on the original 10 as a fixed regression. For the previous six, record changes in each iteration and final results separately from the main 100-case statistics.
+
+### 2. Start with small-scale validation
+
+Complete the following steps in order before the full 100-case experiment.
+
+1. Verify library structure, provenance, deduplication, relationship graphs and rule triggers offline.
+2. Validate atomic operations, source strategies and combination plans on the previous six cases.
+3. Complete the fixed regression on the original 10.
+4. Choose representative samples from the 48 H0 failures among the 60 added earlier. Check cases with no source match, a single historical example and multiple complementary examples.
+5. Dispatch the main 100-case experiment only when program-generated plans and direct editing through Workspace are stable.
+
+### 3. Main 100-case experiment
+
+Run A, B, C and D on each active case, using the same H0 across arms.
+
+Record the following information per case.
+
+```
+case_id
+input_sha256
+database_version
+rule_version
+source_facts
+atomic_operations
+history_candidates
+selected_experiences
+dependency_order
+conflicts
+repair_plan
+model_tool_calls
+tool_errors
+final_diff_sha256
+operation_audit
+P0_result
+strict_status
+average
+completeness
+regression_safety
+fallback_reason
+cost
+retry_count
+```
+
+Under the existing authorization, retry 502 and 503 responses until the service recovers or this phase reaches its dispatch cutoff. Preserve failed run directories and raw response records.
+
+### 4. Per-case investigation
+
+If the vast majority of the 100 cases fail to improve, stop indiscriminate dispatch and create a case-by-case investigation table.
+
+Answer all eight questions for each case without improvement.
+
+1. Which atomic operation did H0 miss?
+2. Did the source checker identify it?
+3. Does the historical database contain a corresponding example?
+4. Did the program select that example?
+5. Did the unified plan include the operation?
+6. Did the model perform it?
+7. Was the final patch applied safely?
+8. Why did the P0 score fail to improve?
+
+Based on the findings, adjust one main factor at a time and rerun representative cases. For false positives, tighten source conditions. For insufficient historical coverage, add L1 or L2 examples. For omissions in combinations, correct the graphs and dependency ordering. If the model fails to carry out the plan, improve plan wording and tool flow without restoring model self-assessment.
+
+### 5. Metrics and conclusions
+
+Track these primary metrics.
+
+- Strict pass count
+- Mean score
+- Repair completeness
+- All five individual dimension scores
+- Net score gain over H0
+- Actual edit count
+- Fraction of planned operations implemented
+- Counts of historical examples retrieved, selected and acted on
+- Independent benefit from combinations
+- Drafts preserved by the model
+- Workspace tool errors
+- Cases with no P0 score gain
+- Regressions on the original 10
+
+Compare the following differences.
+
+```
+B − A
+C − B
+D − C
+D − H0
+```
+
+Distinguish gains from targeted overfitting from generalizable conclusions. This phase prioritizes actual patch quality, number of improvements among the 100 cases and regression safety on the original 10.
+
+## Nine-hour schedule
+
+| Elapsed time | Task |
+|---|---|
+| 0–15 minutes | Record UTC times and review preflight, baseline, the 100-case roster and working tree status. |
+| 15–90 minutes | Read official answers, determine database coverage and extract atomic operations for representative cases. |
+| 90–180 minutes | Complete L1 and L2 extraction, provenance checks, deduplication and operation relationship graphs. |
+| 180–240 minutes | Implement source rules, unified plans, direct apply_patch flow and final read-only statistics. |
+| 240–285 minutes | Run unit tests, offline rule replay and checks of experience-based plans. |
+| 285–345 minutes | Complete focused validation on the six cases, fixed regression on the original 10 and representative pilot runs. |
+| 345–465 minutes | Run all four arms of the 100-case experiment in parallel. Prioritize D and complete same-case comparisons. |
+| 465–500 minutes | Investigate every case without improvement. Adjust rules and plan generation where necessary. |
+| 500–515 minutes | Rerun affected cases, recheck the original 10 and protected set, then stop dispatching new model requests. |
+| 515–540 minutes | Organize results, save snapshots and produce a Chinese report and reproduction instructions. |
+
+Calculate the actual delivery time in the last row from the start of the nine-hour window. Never dispatch more requests after the cutoff to fill gaps.
+
+If throughput falls short, prioritize work in this order.
+
+1. Focused validation of the six cases and fixed regression on the original 10
+2. Active cases among the 60 added earlier
+3. The additional 40 cases
+4. Completing controls A, B and C
+
+Document actual completion counts and reasons for any reduction in scope. Never select favorable results after the fact.
+
+## Deliverables
+
+Save the following in `analysis/route1/exp100/`.
+
+- `README.md`
+- `exp100.ids`
+- L1 and L2 historical experience databases
+- Atomic operation catalog
+- Source rule catalog and tests
+- Dependency, compatibility and conflict graphs
+- Per-case analysis of the six outstanding cases
+- Regression results for the original 10
+- Per-case results for A, B, C and D across the 100
+- Records of plans, execution and final audit statistics
+- P0 receipt index
+- Costs, retries, failures and fallback records
+- Code and data snapshots
+- `reproduce.md`
+
+The Chinese `README.md` report must answer these questions.
+
+- How many of the 100 cases improved over H0?
+- How many met the strict standard?
+- What were the separate results for the 60 added earlier and the additional 40?
+- Did the six outstanding cases improve further?
+- Were all 10 original regression cases preserved?
+- Which common operations did source rules provide?
+- Which omissions in source rules did historical examples fill?
+- Did combining historical examples yield an independent gain?
+- Which cases failed because the model did not carry out the plan?
+- Which cases failed because the P0 score did not improve?
+- Which findings demonstrate targeted overfitting in this phase?
+- Which conclusions cannot yet be generalized?

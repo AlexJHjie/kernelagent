@@ -5,6 +5,7 @@ from pathlib import Path
 from statistics import mean
 
 from .evaluation import DIMENSIONS
+from .legacy import normalize
 
 
 def summarize(root: Path, threshold: float) -> dict:
@@ -13,7 +14,7 @@ def summarize(root: Path, threshold: float) -> dict:
         case = json.loads(file.read_text())
         usage = case["usage"]
         attempts = [json.loads(p.read_text()) for p in sorted(file.parent.glob("review-*.json"))]
-        review = attempts[-1] if attempts else {}
+        review = normalize(attempts[-1]) if attempts else {}
         if review.get("success"):
             valid.append(review)
         elif attempts:

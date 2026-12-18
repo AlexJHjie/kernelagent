@@ -30,8 +30,8 @@ class FourWayTests(unittest.TestCase):
         (self.root / 'configs').mkdir()
         save(self.root / 'configs/reviewer.lock.json', {'request_profile': {'prompt_sha256': 'P0'}})
         (self.root / 'total_cases.csv').write_text(
-            f'case_ID,codex_experiment\n{self.keys[0]},成功/9.4（10、10、7、10、10）\n'
-            f'{self.keys[1]},不计算（10、证据不足、7、10、10）\n')
+            f'case_ID,codex_experiment\n{self.keys[0]},"Pass/9.4(10,10,7,10,10)"\n'
+            f'{self.keys[1]},"N/A(10,Insufficient evidence,7,10,10)"\n')
 
     def record(self, arm, i, score, *, patch=None, strategy=None, selected=None, action='applied', run=None):
         name = run or self.runs.get(arm, arm)
@@ -102,11 +102,11 @@ class FourWayTests(unittest.TestCase):
         self.assertEqual(group['paired']['C-B']['pairs'], 5)
         self.assertIn('| D-H0 | 4/30 | 1 → 2 | 2 / 1 / +1 | 2 / 1 |', text)
         self.assertEqual(rows[self.keys[0], 'Codex']['strict'], 'False')
-        self.assertEqual(rows[self.keys[1], 'Codex']['status'], '证据不足')
-        self.assertEqual(rows[self.keys[2], 'D']['status'], '证据不足')
-        self.assertEqual(rows[self.keys[3], 'A']['status'], '待评审')
+        self.assertEqual(rows[self.keys[1], 'Codex']['status'], 'Insufficient evidence')
+        self.assertEqual(rows[self.keys[2], 'D']['status'], 'Insufficient evidence')
+        self.assertEqual(rows[self.keys[3], 'A']['status'], 'Pending review')
         self.assertEqual(rows[self.keys[4], 'D']['strict'], 'False')
-        self.assertEqual(rows[self.keys[5], 'D']['status'], '缺失')
+        self.assertEqual(rows[self.keys[5], 'D']['status'], 'Missing')
         self.assertEqual(group['strategies']['combo']['D-C'], pair | {'total': 5})
 
     def test_pilot_not_backfilled_or_counted_twice(self):
@@ -116,9 +116,9 @@ class FourWayTests(unittest.TestCase):
         self.record('D', 0, 9, run='d0')
         pilot, _, text = self.results(True)
         self.assertEqual(pilot['pilot']['paired']['D-H0']['net'], 1)
-        self.assertNotIn('原 10 例回归', text)
+        self.assertNotIn('Original 10 regression cases', text)
         stats, rows, _ = self.results()
-        self.assertEqual(rows[self.keys[0], 'D']['status'], '缺失')
+        self.assertEqual(rows[self.keys[0], 'D']['status'], 'Missing')
         self.assertEqual(stats['new30']['usage']['A']['requests'], 2)
         self.assertEqual(stats['new30']['usage']['D']['records'], 0)
 
@@ -136,7 +136,7 @@ class FourWayTests(unittest.TestCase):
         self.assertEqual((row['average'], row['raw_average'], row['score_source']), ('7', '6', 'batch'))
         self.assertEqual((row['reason'], row['observations'], row['selected']), ('why', 'a', 'x'))
         self.assertEqual(stats['new30']['outcomes']['D'],
-                         {'编辑失败': 1, '模型保留': 1, '机制保留': 1, '已改未提分': 1, '缺失': 26})
+                         {'Edit failed': 1, 'Model kept draft': 1, 'Policy kept draft': 1, 'Changed without gain': 1, 'Missing': 26})
         for label, *_ in states:
             self.assertEqual(stats['new30']['strategies'][label]['total'], 1)
 
@@ -151,7 +151,7 @@ class FourWayTests(unittest.TestCase):
         self.assertEqual(stats['regression']['retention'], dict(previous=8, retained=6, lost=1, missing=1))
         self.assertEqual(stats['regression']['paired']['D-C2']['gains'], 2)
         self.assertEqual(stats['new30']['paired']['D-H0']['pairs'], 0)
-        self.assertIn(f'上轮未达标 {self.keys[39][:10]}', text)
+        self.assertIn(f'Failed last round {self.keys[39][:10]}', text)
 
     def test_cache_and_waiting(self):
         self.record('batch', 0, 8)
@@ -177,13 +177,18 @@ class FourWayTests(unittest.TestCase):
         self.assertIsNone(waiting(folder / 'trajectory.jsonl', 3))
         self.assertEqual(waiting(folder / 'missing', 0), 0)
 
-    def test_history_budget_and_alignment(self):
+    def test_history_alignment_and_uncapped_combinations(self):
         self.record('batch', 0, 7)
         self.record('B', 0, 7)
         self.record('C', 0, 7)
         folder = self.record('D', 0, 7)
         path = folder / 'result.json'
-        for changes in [dict(selected=['y', 'x']), dict(selected=['x', 'x']), dict(selected=['x', 'y', 'z']),
+        data = read(path)
+        data['refinement']['history']['selected'] = ['x', 'y', 'z']
+        save(path, data)
+        _, rows, _ = self.results()
+        self.assertEqual(rows[self.keys[0], 'D']['selected'], 'x y z')
+        for changes in [dict(selected=['y', 'x']), dict(selected=['x', 'x']),
                         dict(source_sha256='other'), dict(strategy='single')]:
             data = read(path)
             data['refinement']['history'].update(changes)

@@ -1,0 +1,33 @@
+dataset = "KBenchSYZ"
+repository = "work/cache/linux.git"
+downloads = "work/cache/downloads"
+prompt = "prompts/repair_agent.txt"
+output = "experiments"
+threshold = 9.0
+[sandbox]
+memory_mb = 2048
+processes = 128
+file_mb = 64
+[limits]
+max_duration = 1800
+[experiment]
+version = "source_revision"
+[agent]
+mechanisms = ["source_revision"]
+api_type = "responses"
+base_url = "${OPENAI_BASE_URL}"
+api_key_env = "OPENAI_API_KEY"
+model = "${EXPERT_MODEL}"
+reasoning_effort = "${EXPERT_REASONING_EFFORT}"
+request_timeout = 180
+max_retries = 8
+[reviewer]
+prompt = "prompts/reviewer.txt"
+api_type = "responses"
+base_url = "${OPENAI_BASE_URL}"
+api_key_env = "OPENAI_API_KEY"
+model = "gpt-6.1-sol"
+reasoning_effort = "medium"
+lock = "configs/reviewer.lock.json"
+request_timeout = 300
+max_retries = 2

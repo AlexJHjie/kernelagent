@@ -24,7 +24,7 @@ class Source:
 
     def read(self, path):
         if path not in self.files:
-            if len(self.files) >= 12 or not re.fullmatch(r'(?:[A-Za-z0-9_+-]+/)+[\w+-]+\.[ch]', path):
+            if not re.fullmatch(r'(?:[A-Za-z0-9_+-]+/)+[\w+-]+\.[ch]', path):
                 return []
             try:
                 blob = self.ws.git('cat-file', 'blob', self.ws.target + ':' + path)

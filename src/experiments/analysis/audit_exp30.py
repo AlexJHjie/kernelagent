@@ -1,8 +1,11 @@
-"""Audit generated revisions from the frozen manifest using only local records.
+"""Retired v3 audit entry point.
 
-Run from the project root. No model, checkout, build or reproducer is needed.
-The CSV retains missing, unreviewed and failed runs alongside completed audits.
+The exp30 audit encoded the removed assessment/revision protocol and a fixed
+context limit.  Keeping that protocol callable would make old results look
+like current experiments, so this archived module fails explicitly.
 """
+
+raise RuntimeError("exp30 audit is retired; use experiments.analysis.exp100_report")
 import argparse
 import csv
 import json

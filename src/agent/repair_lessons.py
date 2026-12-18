@@ -38,6 +38,13 @@ CHANGES = (
            "A command selects a capability bit.",
            "RDMA checked extended and ordinary command domains separately before bit operations.",
            "Keep valid encodings from each mode."),
+    Change("hook_dispatch", "4e25ceb80b585891c5e2a6edfa481bc4709e9544", "4.17",
+           "net/netfilter/nf_tables_api.c",
+           "A chain type can override the generic hook registration callbacks.",
+           "nf_tables kept the type-specific register and unregister callbacks at the common "
+           "table/chain dispatch boundary so every lifecycle caller uses the same hook object.",
+           "A family-specific hook list may still need its own registration path. Preserve the "
+           "dormant check and rollback around each caller."),
     Change("signed_extent", "224a7542b8fdde3cc7c600f8b0870c5541a9f678", "4.6", "fs/ceph/inode.c",
            "Metadata size disagrees with symlink contents.",
            "Ceph reconciled size with available symlink data and recomputed associated accounting, avoiding reliance on a bad length.",

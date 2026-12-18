@@ -8,7 +8,7 @@
       "max_retries": 2
     },
     "endpoint_sha256": "b82b67dd7508a26f3992d127c3c1bba9ed5efcdb2aeff84dc14fed618e74d268",
-    "prompt_sha256": "e40182be12b755894ed54b8de536660905b3ff261b32b63dc3e038a4aa25bcce",
+    "prompt_sha256": "dc7e9f34a17855967da07d4bc36ce9f715d09212f08122ef1306a1ffbdeff16d",
     "tools": [
       "web_search"
     ],

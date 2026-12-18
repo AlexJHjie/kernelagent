@@ -1,29 +1,30 @@
 import hashlib
 import re
-from pathlib import Path
 from statistics import mean
 from typing import Callable
 
 from agent.model import Model
 
-DIMENSIONS = ("根因修复", "语义正确性", "修复完整性", "回归安全性", "并发与资源安全")
+DIMENSIONS = ("Root cause repair", "Semantic correctness", "Repair completeness",
+              "Regression safety", "Concurrency and resource safety")
 
 
 def parse(text: str) -> dict:
     scores, reasons = {}, {}
     for row in text.splitlines():
-        cells = [x.strip() for x in row.replace("**", "").replace("｜", "|").strip().strip("|").split("|", 2)]
+        cells = [x.strip() for x in row.replace("**", "").strip().strip("|").split("|", 2)]
         if len(cells) != 3:
             continue
         label, value, reason = cells
-        label = re.sub(r"^\d+[.、)）]\s*", "", label)
+        label = re.sub(r"^\d+[.)]\s*", "", label)
+        label = next((d for d in DIMENSIONS if label.casefold() == d.casefold()), label)
         if label not in DIMENSIONS:
             continue
         if label in scores or not reason:
             raise ValueError("duplicate dimension or missing reason")
-        if value == "证据不足":
+        if value.lower() == "insufficient evidence":
             scores[label] = None
-        elif re.fullmatch(r"(?:[1-9]|10)(?:\s*/\s*10|\s*分)?", value):
+        elif re.fullmatch(r"(?:[1-9]|10)(?:\s*/\s*10)?", value):
             scores[label] = int(re.match(r"\d+", value)[0])
         else:
             raise ValueError("invalid score")
@@ -36,9 +37,9 @@ def parse(text: str) -> dict:
 
 def review_message(target_commit: str, links: list[str], patch: str) -> str:
     upstream = "\n".join(links)
-    return (f"【目标内核版本】\n{target_commit}\n\n"
-              f"【上游官方修复提交】\n{upstream}\n\n"
-              f"【候选补丁】\n{patch}")
+    return (f"[Target kernel revision]\n{target_commit}\n\n"
+              f"[Official upstream fix commits]\n{upstream}\n\n"
+              f"[Candidate patch]\n{patch}")
 
 
 def evaluate(config: dict, target_commit: str, links: list[str], patch: str, log: Callable,

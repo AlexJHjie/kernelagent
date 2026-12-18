@@ -8,10 +8,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from dotenv import load_dotenv
-
-from agent.config import model_config
-from ..review_cache import complete, effective, freeze, inputs, key_for, lookup, sha
+from .. import legacy
+from ..review_cache import complete, effective, inputs, sha
 from .paired_revision import read, selections
 
 
@@ -21,8 +19,8 @@ def check_run(run, base, snapshot, system, common, git):
     ref = result['refinement']
     usage = result['usage']
     receipt = sorted(run.glob('review-*.json'))[-1]
-    review = read(receipt)
-    key = key_for(snapshot, result, links, patch)
+    review = legacy.normalize(read(receipt))
+    key = legacy.archived_key(snapshot, result, links, patch)
     git('apply', '--cached', '--check', '-', data=patch.encode())
     original = read(base/'input.json')
     if (result['target_commit'] != baseline['target_commit']
@@ -32,7 +30,8 @@ def check_run(run, base, snapshot, system, common, git):
         raise ValueError(f'input or edit scope mismatch: {run}')
     if (not complete(review) or key != review['cache_key'] or review['cache_bypass']
             or review['patch_sha256'] != result['patch_sha256']
-            or lookup(run.parents[2]/'.review_cache'/(key+'.json'))['scores'] != review['scores']
+            or review['prompt_sha256'] != snapshot['profile']['prompt_sha256']
+            or legacy.archived_cache(run.parents[2]/'.review_cache'/(key+'.json'))['scores'] != review['scores']
             or (not review['cache_hit'] and effective(review['raw']) != snapshot['expected'])):
         raise ValueError(f'P0 mismatch: {run}')
     if (not result['turns'] == usage['requests'] == usage['responses'] == 2
@@ -48,13 +47,12 @@ def check_run(run, base, snapshot, system, common, git):
 
 
 def verify(folder):
-    load_dotenv('.env')
     cfg = tomllib.loads(Path('configs/plain_revision.toml').read_text())
-    cfg['reviewer'] = model_config(cfg['reviewer'])
-    snapshot = freeze(cfg)
+    lock = read(legacy.archived_lock(Path('.')))
+    snapshot = dict(profile=lock['request_profile'], expected=lock['response'])
     plan = read(folder/'manifest.json')
     root = Path(cfg['output'])
-    agent = model_config(cfg['agent'])
+    agent = read(root/plan['a1']/'config.json')['agent']
     system = agent['model'], agent['reasoning_effort'], sha((root/plan['a1']/'system.txt').read_text())
     checked = {}
     with tempfile.TemporaryDirectory() as tmp:

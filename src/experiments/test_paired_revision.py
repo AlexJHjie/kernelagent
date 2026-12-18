@@ -21,7 +21,7 @@ class PairedTests(unittest.TestCase):
         (self.root/'configs').mkdir()
         (self.root/'configs/reviewer.lock.json').write_text('{"request_profile":{"prompt_sha256":"P0"}}')
         (self.root/'total_cases.csv').write_text(
-            f'case_ID,codex_experiment\n{self.ids[0]},成功/9.4（10、10、7、10、10）\n')
+            f'case_ID,codex_experiment\n{self.ids[0]},"Pass/9.4(10,10,7,10,10)"\n')
 
     def save(self, name, i, score, patch=None):
         key = self.ids[i]
@@ -63,8 +63,8 @@ class PairedTests(unittest.TestCase):
     def test_unchanged_arm_can_extend_existing_id(self):
         self.plan['a2'] = 'a1'
         rows, _ = self.results()
-        self.assertEqual(rows['最终', self.ids[0], 'A']['reused_round1'], 'True')
-        self.assertEqual(rows['最终', self.ids[5], 'A']['reused_round1'], 'False')
+        self.assertEqual(rows['Final', self.ids[0], 'A']['reused_round1'], 'True')
+        self.assertEqual(rows['Final', self.ids[5], 'A']['reused_round1'], 'False')
 
     def test_rerun_without_cherry_picking_or_backfill(self):
         self.plan['rerun_c'] = True
@@ -74,10 +74,10 @@ class PairedTests(unittest.TestCase):
             self.save('c1', i, 10)
         self.save('c2', 0, 6)
         rows, _ = self.results()
-        self.assertEqual(rows['最终', self.ids[0], 'A']['reused_round1'], 'True')
-        self.assertEqual(rows['首轮', self.ids[0], 'C']['average'], '10')
-        self.assertEqual(rows['最终', self.ids[0], 'C']['average'], '6')
-        self.assertEqual(rows['最终', self.ids[1], 'C']['status'], '缺失')
+        self.assertEqual(rows['Final', self.ids[0], 'A']['reused_round1'], 'True')
+        self.assertEqual(rows['First round', self.ids[0], 'C']['average'], '10')
+        self.assertEqual(rows['Final', self.ids[0], 'C']['average'], '6')
+        self.assertEqual(rows['Final', self.ids[1], 'C']['status'], 'Missing')
 
     def test_paired_changes_and_same_patch(self):
         for i, scores in enumerate(((7, 9, 9), (9, 8, 7), (7, 8, 9), (7, 9, None))):
@@ -87,14 +87,14 @@ class PairedTests(unittest.TestCase):
         self.save('a2', 5, 9, patch='batch')
         self.save('c2', 5, 9)
         rows, text = self.results()
-        self.assertEqual(rows['最终', self.ids[0], 'Codex']['strict'], 'False')
-        self.assertEqual(rows['最终', self.ids[3], 'C']['status'], '证据不足')
-        a = rows['最终', self.ids[5], 'A']
+        self.assertEqual(rows['Final', self.ids[0], 'Codex']['strict'], 'False')
+        self.assertEqual(rows['Final', self.ids[3], 'C']['status'], 'Insufficient evidence')
+        a = rows['Final', self.ids[5], 'A']
         self.assertEqual((a['average'], a['raw_average'], a['score_source']), ('7', '9', 'batch'))
         self.assertIn('| H0 → C | 4/10 | 1 → 3 | 3 / 1 / +2 | 3 / 1 |', text)
         self.assertIn('| A → C | 4/10 | 1 → 3 | 2 / 0 / +2 | 1 / 1 |', text)
-        self.assertIn('两组均转达标 1 例（0000000000）', text)
-        self.assertIn('仅 C 转达标 2 例（2222222222、5555555555）', text)
+        self.assertIn('Both improved to strict pass (1) (0000000000)', text)
+        self.assertIn('Only C improved to strict pass (2) (2222222222, 5555555555)', text)
 
     def test_input_and_patch_integrity(self):
         self.save('batch', 0, 9)

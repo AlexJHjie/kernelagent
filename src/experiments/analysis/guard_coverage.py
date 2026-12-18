@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import argparse
 from collections import Counter
 from pathlib import Path
 
@@ -51,8 +52,15 @@ def scan(ws, folder):
 
 
 def main():
-    inventory = Path('analysis/route1')
-    chosen = json.loads((inventory/'manifest.json').read_text())['round2']
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--manifest', type=Path, default=Path('analysis/route1/manifest.json'))
+    parser.add_argument('--out', type=Path)
+    args = parser.parse_args()
+    inventory = args.manifest.parent
+    plan = json.loads(args.manifest.read_text())
+    chosen = plan.get('new60', plan.get('round2', []))
+    pilot = set(plan.get('pilot', []))
+    output = args.out or inventory/'prep/coverage.csv'
     counts = Counter()
     with tempfile.TemporaryDirectory() as temp:
         subprocess.run(['git', 'init', '-q', '--template=', temp], check=True)
@@ -60,7 +68,8 @@ def main():
         ws.env = dict(os.environ, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(Path('work/cache/linux.git/objects').resolve()))
         rows = []
         for folder in sorted(Path('experiments/batch/cases').iterdir()):
-            group = 'pilot' if folder.name in chosen else 'other'
+            group = ('pilot' if folder.name in pilot else
+                     'new60' if folder.name in chosen else 'other')
             try:
                 category, sha = scan(ws, folder)
             except ValueError as error:
@@ -68,7 +77,8 @@ def main():
                 category, sha = 'unavailable', ''
             counts[group, category] += 1
             rows.append((folder.name, group, category, sha))
-    with (inventory/'prep/coverage.csv').open('w') as stream:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open('w') as stream:
         writer = csv.writer(stream, lineterminator='\n')
         writer.writerow(('case_id', 'group', 'observation', 'context_sha256'))
         writer.writerows(rows)

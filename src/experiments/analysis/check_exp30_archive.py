@@ -1,19 +1,23 @@
 """Check the exp30 saved run index, audit receipts, historical snapshots and local links."""
-import csv
 import hashlib
 import re
 import tarfile
 from collections import Counter
 from pathlib import Path
 
-from .audit_exp30 import check
+from .. import legacy
 
 ROOT = Path('analysis/route1/exp30')
 
 
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
 def read_rows(path):
     with path.open(encoding='utf-8-sig', newline='') as stream:
-        yield from csv.DictReader(stream)
+        yield from legacy.rows(stream)
 
 
 def check_runs():
@@ -44,8 +48,8 @@ def check_runs():
                 check(hashlib.sha256((run / name).read_bytes()).hexdigest() == entry[column],
                       f'changed {name} for {key}')
         status[cost['phase'], entry['status']] += 1
-    check(not receipts and status == {('最终', 'ok'): 130, ('研发', 'ok'): 166,
-                                    ('研发', 'generation_failed'): 2}, 'unexpected run totals')
+    check(not receipts and status == {('Final', 'ok'): 130, ('Development', 'ok'): 166,
+                                    ('Development', 'generation_failed'): 2}, 'unexpected run totals')
     return dict(status)
 
 

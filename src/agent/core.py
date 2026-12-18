@@ -15,16 +15,17 @@ def tool(name: str, description: str, fields: dict, optional: tuple = ()) -> dic
 
 
 TOOLS = [
-    tool("exec", "Bash in /workspace/linux. Use pipes, redirection, grep, rg, Python and edits. "
-         "No network. git diff [--stat] [-- paths] compares current edits. History only: "
+    tool("exec", "Inspect the source tree with Bash. Use pipes, grep, rg and Python. Make edits with apply_patch. "
+         "No network. git diff [--stat or --check] [-- paths] compares current edits. History only: "
          "git log [-N] [-p] [--oneline] [-- paths], git show [HEAD~N or ancestor SHA] [-- paths], "
-         "git blame [-L start,end] path. Working directory relative to source root. "
+         "git blame [-L start,end] path. Set working_directory to '.' at the source root or a relative subdirectory. "
          "Timeout seconds <=60, max 100000 bytes.",
          dict(command="string", working_directory="string", timeout="number", max_output_length="integer"),
          ("working_directory", "timeout", "max_output_length")),
     tool("apply_patch", "Edit one or more files relative to the workspace root. Use *** Begin Patch, "
          "*** Update File: path, @@ (no numbers needed), changes, *** End Patch on separate lines. "
          "Prefix context with a space, removals with -, additions with +. Include unique context. "
+         "Use @@ function NAME to scope an ambiguous hunk to a single C function definition. "
          "Use *** Add File: path with + lines for new files. Also accepts unified diff.", dict(patch="string")),
     tool("finish", "End this session and export current edits.",
          dict(generated="boolean", cause="string", fix="string", files="array", uncertainties="string")),
@@ -40,7 +41,7 @@ def alarm(*_) -> None:
 
 
 def repair(ws: Workspace, model: Model, max_duration: float, log: Callable) -> dict:
-    result = dict(turns=0, tool_calls=0, final=None)
+    result = dict(turns=0, tool_calls=0, tool_errors=0, final=None)
     previous = signal.signal(signal.SIGALRM, alarm)
     signal.setitimer(signal.ITIMER_REAL, max_duration)
     try:
@@ -77,6 +78,7 @@ def repair(ws: Workspace, model: Model, max_duration: float, log: Callable) -> d
                     else:
                         raise ValueError("unknown tool")
                 except (TypeError, ValueError, IndexError, AttributeError) as exc:
+                    result["tool_errors"] += 1
                     output = {"error": str(exc)}
                 log("result", dict(id=call_id, result=output))
                 model.reply(call_id, output)

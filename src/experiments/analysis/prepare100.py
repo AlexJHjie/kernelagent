@@ -6,6 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from .. import legacy
 from .h0 import audit
 from .sota import FAIL, METRICS, PASS, parse
 
@@ -25,7 +26,7 @@ def read(path):
 
 def index(path, column, arm=None):
     with path.open(encoding='utf-8-sig', newline='') as stream:
-        rows = [r for r in csv.DictReader(stream) if arm is None or r['arm'] == arm]
+        rows = [r for r in legacy.rows(stream) if arm is None or r['arm'] == arm]
     by_id = {r[column]: r for r in rows}
     check(len(rows) == len(by_id), f'duplicate ID in {path}')
     return by_id
@@ -42,9 +43,9 @@ def choose(scores, codex, fixes, old):
     picked, skipped, seen = [], {}, set()
     for key in sorted(candidates, key=priority):
         if seen.intersection(fixes[key]):
-            skipped[key] = '与入选案例共用官方修改'
+            skipped[key] = 'Shares an upstream fix with a selected case'
         elif len(picked) == 100:
-            skipped[key] = '排序在名额之外'
+            skipped[key] = 'Below the selection cut-off'
         else:
             picked.append(key)
             seen.update(fixes[key])
@@ -95,7 +96,7 @@ def build(out):
     manifest = dict(new100=picked, low75=low, other25=other, regression40=old, focus6=focus,
                     protect34=protect, remaining139=rest)
     (out / 'cohorts.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    columns = ['case_id', 'group', 'reason', 'H0', 'H0均分', *METRICS, 'Codex', 'old_D_run',
+    columns = ['case_id', 'group', 'reason', 'H0', 'H0 mean', *METRICS, 'Codex', 'old_D_run',
                'old_D_average', 'old_D_strict', 'v5_observation', 'shared_with_old', 'official_fixes']
     with (out / 'inventory.csv').open('w', encoding='utf-8-sig', newline='') as stream:
         writer = csv.writer(stream, lineterminator='\n')
@@ -103,11 +104,11 @@ def build(out):
         for k in picked + focus + protect + rest:
             status, values = scores[k]
             if k in old:
-                group, reason = ('focus6', '上轮待改进') if k in focus else ('protect34', '上轮达标')
+                group, reason = ('focus6', 'Failed last round') if k in focus else ('protect34', 'Passed last round')
             elif k in low:
-                group, reason = 'low75', '完整性低于 8'
+                group, reason = 'low75', 'Completeness below 8'
             elif k in other:
-                group, reason = 'other25', '其他单项低于 8' if min(values) < 8 else '均分低于 9'
+                group, reason = 'other25', 'Another metric below 8' if min(values) < 8 else 'Mean below 9'
             else:
                 group, reason = 'remaining139', skipped.get(k, status)
             before = prev.get(k, {})
@@ -126,6 +127,9 @@ if __name__ == '__main__':
     else:
         with tempfile.TemporaryDirectory() as tmp:
             build(Path(tmp))
-            for name in ('cohorts.json', 'inventory.csv'):
-                check((OUT / name).read_bytes() == (Path(tmp) / name).read_bytes(), f'drift in {name}')
+            check((OUT / 'cohorts.json').read_bytes() == (Path(tmp) / 'cohorts.json').read_bytes(),
+                  'drift in cohorts.json')
+            with (OUT / 'inventory.csv').open(encoding='utf-8-sig') as frozen, \
+                    (Path(tmp) / 'inventory.csv').open(encoding='utf-8-sig') as generated:
+                check(list(legacy.rows(frozen)) == list(csv.DictReader(generated)), 'drift in inventory.csv')
     print('Verified 279 records, 100 new (75 + 25), 40 previous (6 + 34), 139 remaining.')

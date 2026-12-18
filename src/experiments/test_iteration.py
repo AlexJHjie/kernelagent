@@ -36,12 +36,24 @@ class BaselineTests(unittest.TestCase):
 
 
 class IterationTests(unittest.TestCase):
-    @unittest.skipUnless(Path('datasets').is_dir(), '需要本地分组数据')
+    @unittest.skipUnless(Path('datasets').is_dir(), 'Local splits required')
     def test_split_reproducibility(self):
         with tempfile.TemporaryDirectory() as tmp:
             build(Path(tmp))
             for f in Path(tmp).iterdir():
-                self.assertEqual(f.read_bytes(),(Path('datasets')/f.name).read_bytes())
+                frozen = Path('datasets') / f.name
+                if f.suffix == '.json':
+                    # Compare the frozen IDs in order. Only the human-readable language changed.
+                    old, new = (json.loads(path.read_text()) for path in (frozen, f))
+                    self.assertEqual(old['seed'], new['seed'])
+                    self.assertEqual(load_split(f.stem), load_split(f.stem, Path(tmp)))
+                    self.assertTrue(all(r['reason'] and r['reason'].replace('·', '-').isascii()
+                                        for r in new['cases']))
+                else:
+                    self.assertEqual(f.name, 'statistics.md')
+                    def totals(path):
+                        return [s for s in path.read_text().splitlines() if s.startswith('| ')][2:]
+                    self.assertEqual(totals(frozen), totals(f))
         debug,dev,val,res = [set(load_split(s)) for s in SPLITS]
         self.assertEqual([len(s) for s in (debug,dev,val,res)],[5,20,50,209])
         self.assertTrue(debug < dev)
@@ -49,8 +61,8 @@ class IterationTests(unittest.TestCase):
         labels = read_index(Path('datasets/selection/h0_labels.csv'))
         cases = read_index(Path('datasets/selection/h0_cases.csv'))
         self.assertEqual(dev|val|res, cases.keys())
-        self.assertTrue(all(cases[k]['已抽样']=='False' for k in val))
-        counts = Counter(labels[k]['主标签'] if k in labels else cases[k]['H0'] for k in dev)
+        self.assertTrue(all(cases[k]['Previously sampled']=='False' for k in val))
+        counts = Counter(labels[k]['primary_label'] if k in labels else cases[k]['H0'] for k in dev)
         for group,size in QUOTAS.items():
             self.assertEqual(sum(counts[k] for k in group.split('/')),size)
 
@@ -69,9 +81,9 @@ class IterationTests(unittest.TestCase):
             for key,count in [('improved',1),('regressed',1),('unchanged',2),('unscored',2)]:
                 with (out/(key+'.csv')).open(encoding='utf-8-sig') as f:
                     self.assertEqual(len(list(csv.DictReader(f))),count)
-            self.assertIn('双方可评 4 例',(out/'report.md').read_text())
+            self.assertIn('Scored pairs numbered 4',(out/'report.md').read_text())
             (root/'result.json').write_text(json.dumps(dict(error='safety_filter')))
-            self.assertEqual(status(dict(reviewed='', generated='False'),root)[0],'拒答或安全拦截')
+            self.assertEqual(status(dict(reviewed='', generated='False'),root)[0],'Refusal or safety filter')
 
 
 class InputTests(unittest.TestCase):
@@ -160,5 +172,5 @@ class InputTests(unittest.TestCase):
                       [[key,True,True,score,score==9,*([score]*5)]])
             compare(root/'first',root/'second',root/'out')
             text = (root/'out/report.md').read_text()
-            self.assertIn('其中 1 例评审均分仍有变化',text)
-            self.assertIn('全部 | 修复完整性 | 1 | 1 | +1.000 | +0.000',text)
+            self.assertIn('1 still had different mean scores',text)
+            self.assertIn('All | Repair completeness | 1 | 1 | +1.000 | +0.000',text)

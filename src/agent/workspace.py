@@ -35,7 +35,10 @@ class Workspace:
         self.git("--work-tree="+str(self.tree), "checkout-index", "-a", "-u")
 
     def git(self, *args: str) -> str:
-        return checked(run(["git", *args], self.root, 300, 16_000_000, extra_env=self.objects_env))
+        # Kernel source diffs can take several minutes when several isolated
+        # workers share the same object database. This is an execution limit,
+        # not a context or history budget.
+        return checked(run(["git", *args], self.root, 900, 16_000_000, extra_env=self.objects_env))
 
     def patch_git(self, *args: str, data: bytes) -> str:
         argv = sandbox(self.limits) + ["--bind", str(self.tree), TREE, "--chdir", TREE,
@@ -94,7 +97,7 @@ sys.stdout.buffer.write(path.read_bytes())
         return run(argv, self.root, timeout, 16_000_000, stop=stop)
 
     def export(self) -> tuple[str, dict]:
-        combined = checked(self.diff(["--numstat", "--patch"], [], 90))
+        combined = checked(self.diff(["--numstat", "--patch"], [], 900))
         stats, _, patch = combined.partition("\n\n")
         if combined and not patch.startswith("diff --git "):
             raise ValueError("unexpected git diff output")
@@ -110,7 +113,12 @@ sys.stdout.buffer.write(path.read_bytes())
         try:
             if not 0 < timeout <= 60 or not 1 <= max_output_length <= 100000:
                 raise ValueError("timeout 0..60 seconds, output 1..100000 bytes")
-            cwd = str(Path(TREE) / safe(working_directory))
+            # The tool description names the virtual root. Accept its exact
+            # spelling, without allowing arbitrary absolute paths or "..".
+            if not isinstance(working_directory, str):
+                raise ValueError("working_directory must be a path")
+            relative = "." if working_directory == TREE else working_directory.removeprefix(TREE + "/")
+            cwd = str(Path(TREE) / safe(relative))
             with service(self, timeout) as channel:
                 argv = sandbox(self.limits) + tools(self.root) + [
                     "--bind", str(self.tree), TREE, "--chdir", cwd,

@@ -15,4 +15,4 @@ where = ["src"]
 kernelagent = "agent.__main__:main"
 
 [tool.setuptools.package-data]
-agent = ["repair_agent.txt"]
+agent = ["repair_agent.txt", "history_data/*.json", "history_data/*.jsonl"]

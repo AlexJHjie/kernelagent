@@ -3,6 +3,7 @@ import os
 import re
 import time
 from collections import Counter
+from datetime import datetime, timezone
 from typing import Callable
 
 import httpx
@@ -94,8 +95,7 @@ class Model:
             body.update(instructions=self.system, input=list(self.history), store=False,
                         tools=[t if "type" in t else dict(t, type="function", strict=False)
                                for t in tools])
-            if len(tools)==1 and tools[0].get("name") in ("assessment","revision"):
-                body.update(tool_choice="required", parallel_tool_calls=False, max_output_tokens=4096)
+            # The repair protocol uses the ordinary workspace tool loop.
             if effort:
                 body["reasoning"] = {"effort": effort}
             if cfg.get("include_encrypted_reasoning", bool(effort)):
@@ -108,8 +108,17 @@ class Model:
         retries = cfg.get("max_retries", 2)
         if retries < 0:
             raise ValueError("max_retries must be non-negative")
-        for attempt in range(retries+1):
-            self.log("request", dict(turn=self.usage["responses"]+1, retry=attempt, retries=retries))
+        attempt = 0
+        stop_at = os.environ.get("KERNELAGENT_STOP_AT", "")
+        try:
+            stop_deadline = datetime.fromisoformat(stop_at.replace("Z", "+00:00")) if stop_at else None
+        except ValueError:
+            stop_deadline = None
+        while True:
+            if stop_deadline is not None and datetime.now(timezone.utc) >= stop_deadline:
+                raise RuntimeError("dispatch_deadline_reached")
+            self.log("request", dict(turn=self.usage["responses"]+1, retry=attempt,
+                                      retries=("until_stop" if stop_deadline else retries)))
             self.usage["requests"] += 1
             try:
                 resp = httpx.post(cfg["base_url"].rstrip("/") + endpoint, json=body,
@@ -129,9 +138,15 @@ class Model:
             except httpx.TransportError as exc:
                 error = type(exc).__name__
                 self.log("request_error", error)
+            transient = error in {"http_502", "http_503"}
+            if transient and stop_deadline and datetime.now(timezone.utc) < stop_deadline:
+                attempt += 1
+                time.sleep(min(2**min(attempt - 1, 3), 8))
+                continue
             if attempt >= retries:
                 raise RuntimeError(error)
-            time.sleep(min(2**attempt, 8))
+            attempt += 1
+            time.sleep(min(2**min(attempt - 1, 3), 8))
 
     def turn(self, tools: list[dict]) -> tuple[str, list[tuple[str, str, str]]]:
         d = self.raw = self.request(tools)

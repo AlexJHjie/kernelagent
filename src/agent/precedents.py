@@ -1,7 +1,7 @@
 """Hand-curated Linux changes. Versions refer to the Makefile of the source tree.
 
-Keep historical actions and their exceptions together. Do not put assessment
-labels, benchmark identifiers or desired edits to the current tree here.
+Keep historical actions and their exceptions together. Do not put benchmark
+identifiers or desired edits to the current tree here.
 """
 from dataclasses import dataclass
 

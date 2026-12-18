@@ -2,12 +2,11 @@
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call
 
-from agent import feedback, refinement
-from agent.config import system_prompt
+from agent.config import mechanisms, system_prompt
 from agent.guard_evidence import Source, observations
-from agent.history_revision import NO_MATCH, advise, load_change, selector_history
+from agent.history_revision import load_change
 from agent.precedents import CHANGES
 
 
@@ -48,34 +47,41 @@ class Tree:
 
 class HistoryTests(unittest.TestCase):
     def test_config_parity(self):
-        def normalized(filename):
-            cfg = tomllib.loads((Path('configs')/filename).read_text())
+        def normalized(name):
+            cfg = tomllib.loads((Path('configs') / f'{name}.toml').read_text())
             cfg.pop('experiment')
-            modes = cfg['agent'].pop('mechanisms')
-            return cfg, system_prompt('same system', tuple(modes))
-        self.assertEqual(normalized('plain_revision.toml'), normalized('history_revision.toml'))
-        self.assertEqual(normalized('plain_revision.toml'), normalized('history_revision_v2.toml'))
+            modes = mechanisms(cfg['agent'])
+            self.assertEqual(modes, (name,))
+            cfg['agent'].pop('mechanisms')
+            self.assertIn('apply_patch', system_prompt('base', modes))
+            return cfg
 
-    def test_selector_history_is_path_and_revision_scoped(self):
-        ws = Mock(target='a' * 40)
-        rev = 'b' * 40
-        ws.git.side_effect = [rev, '', '2017 Use DEMO_ALL for a combined view\n'
-                              'Signed-off-by: maintainer\ndiff --git a/foo b/foo\n'
-                              '- if (mode == OLD)\n+ if (mode == DEMO_ALL)']
-        result = selector_history(ws, 'net/test/foo.c', 'DEMO_ALL')
-        self.assertEqual(result[0], rev)
-        self.assertIn('mode == OLD', result[1])
-        self.assertNotIn('maintainer', result[1])
-        self.assertIn(ws.target + '^', ws.git.call_args_list[0].args)
-        self.assertIn(':(literal)net/test/foo.c', ws.git.call_args_list[0].args)
-        self.assertEqual(ws.git.call_args_list[1].args, ('merge-base', '--is-ancestor', rev, ws.target))
+        baseline = normalized('plain_revision')
+        for name in ('history_revision', 'history_revision_v2'):
+            self.assertEqual(baseline, normalized(name))
 
-    def test_missing_or_unrelated_rationale(self):
+    def test_change_is_scoped_to_an_ancestor_and_path(self):
+        item = CHANGES[0]
         ws = Mock(target='a' * 40)
-        ws.git.side_effect = [ws.target, 'b' * 40, ValueError('not ancestor'),
-                              'c' * 40, '', 'unrelated\ndiff --git a/foo b/foo\n- if (mode == OLD)']
-        for _ in range(3):
-            self.assertIsNone(selector_history(ws, 'net/test/foo.c', 'DEMO_ALL'))
+        ws.git.side_effect = ['', 'diff --git a/file b/file\n--- a/file\n+++ b/file\n'
+                                  '@@ -1 +1,2 @@\n-old\n+ if (mode == DEMO_ALL)\n+  act();\n context']
+        self.assertEqual(load_change(ws, item), 'if (mode == DEMO_ALL)\nact();')
+        self.assertEqual(ws.git.call_args_list, [
+            call('merge-base', '--is-ancestor', item.commit, ws.target),
+            call('show', '--format=', '--no-ext-diff', '--no-textconv',
+                 '--no-renames', '-U0', item.commit, '--', item.path),
+        ])
+
+    def test_unreadable_or_empty_change_supplies_no_evidence(self):
+        for answer in (ValueError('missing'), '+++ b/demo.c\n-removed\n context', '+    '):
+            with self.subTest(answer=answer):
+                ws = Mock(target='a' * 40)
+                ws.git.side_effect = ['', answer]
+                self.assertIsNone(load_change(ws, CHANGES[0]))
+        for ref in ('HEAD', 'b' * 39, '-' * 40):
+            ws = Mock(target='a' * 40)
+            self.assertIsNone(load_change(ws, Mock(commit=ref, path='fs/demo.c')))
+            ws.git.assert_not_called()
 
     def test_no_future_no_target(self):
         ws = Tree()
@@ -93,43 +99,14 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(src.read(name), [])
         ws.git.assert_not_called()
 
-    def test_dedup_and_evidence_limit(self):
+    def test_string_guard_requires_a_peer_and_a_remaining_gap(self):
         code = context(' int f(char *p)\n+ if (!p)\n+  return -EINVAL;\n kern_path(p, 0, &q);')
-        entries = [item for item in CHANGES if item.relation == 'string']
-        ws = Tree({'fs/block_dev.c': 'if (!path || !*path)\n return -EINVAL;\nkern_path(path, 0, &q);',
-                   **{e.commit: '+ if (!path || !*path)' for e in entries}})
-        text, trace = advise(ws, 'path', code, code, 4200)
-        self.assertEqual(len(trace['selected']), 1)
-        self.assertIn('fs/block_dev.c', text)
-        self.assertIn('Exception', text)
-        self.assertEqual(advise(ws, 'path', code, code, 150)[0], NO_MATCH)
-        done = code.replace('!p)', '!p || !*p)')
-        self.assertEqual(advise(ws, 'path', done, done, 4200)[0], NO_MATCH)
-        self.assertEqual(advise(Tree(), 'path', code, code, 4200)[0], NO_MATCH)
-
-    def test_suppress_unsupported_edit(self):
-        model, ws = Mock(), Mock()
-        model.history = []
-        model.stats.return_value = {'total': 1}
-        record = {'history': {'status': 'abstain'}}
-        with patch.object(feedback, 'submit', side_effect=[
-                ('1', {}), ('2', dict(patch='wrong edit', reason='guess'))]) as submit:
-            feedback.revise(ws, model, record, 'draft')
-        self.assertEqual(submit.call_count, 2)
-        self.assertTrue(record['suppressed_edit'])
-        ws.apply_patch.assert_not_called()
-
-    def test_no_additional_tool_or_plain_evidence_change(self):
-        model, ws = Mock(), Mock()
-        model.history = [{'role': 'user', 'content': 'report'}]
-        ws.export.return_value = ('draft', {})
-        ws.diff.return_value = dict(stdout='same', exit_code=0, truncated=False)
-        plain = refinement.prepare(ws, model, 'plain_revision', 'draft')
-        trial = refinement.prepare(ws, model, 'history_revision', 'draft')
-        self.assertNotIn('history', plain)
-        self.assertEqual(plain['evidence_sha256'], trial['common_evidence_sha256'])
-        self.assertEqual(trial['history']['status'], 'abstain')
-        ws.git.assert_not_called()
+        ws = Tree({'fs/block_dev.c': 'if (!path || !*path)\n return -EINVAL;\nkern_path(path, 0, &q);'})
+        fact, = observations(ws, code, 'path')
+        self.assertEqual(fact.relation, 'string')
+        self.assertIn('fs/block_dev.c', fact.witness)
+        self.assertFalse(list(observations(ws, code.replace('!p)', '!p || !*p)'), 'path')))
+        self.assertFalse(list(observations(Tree(), code, 'path')))
 
     def test_complete_identity(self):
         ws = Tree({'include/linux/etherdevice.h': 'bool is_valid_ether_addr(a)\n'
